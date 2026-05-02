@@ -1,20 +1,17 @@
 import { useState, useRef, useEffect, FormEvent } from 'react';
 import { useChat } from '@/hooks/useChat';
+import { listModels, type ModelInfo } from '@/api/client';
 import { MessageBubble } from './MessageBubble';
 
 interface ChatWindowProps {
   sessionId: string;
 }
 
-const MODELS = [
-  { id: 'default', name: 'Default' },
-  { id: 'claude', name: 'Claude' },
-  { id: 'gpt-4', name: 'GPT-4' },
-];
-
 export function ChatWindow({ sessionId }: ChatWindowProps) {
   const [input, setInput] = useState('');
   const [selectedModel, setSelectedModel] = useState('default');
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [modelLoadError, setModelLoadError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -25,6 +22,40 @@ export function ChatWindow({ sessionId }: ChatWindowProps) {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadModelOptions() {
+      setModelLoadError(null);
+      try {
+        const data = await listModels();
+        if (cancelled) return;
+
+        const currentId = data.current?.default || data.current?.model || 'default';
+        const nextModels = data.models?.length
+          ? data.models
+          : [{ id: currentId, name: currentId, provider: data.current?.provider }];
+
+        setModels(nextModels);
+        setSelectedModel((current) => {
+          if (nextModels.some((model) => model.id === current)) return current;
+          return currentId;
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setModels([{ id: 'default', name: 'Default' }]);
+          setSelectedModel('default');
+          setModelLoadError(err instanceof Error ? err.message : 'Failed to load models');
+        }
+      }
+    }
+
+    loadModelOptions();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -54,8 +85,10 @@ export function ChatWindow({ sessionId }: ChatWindowProps) {
             onChange={(e) => setSelectedModel(e.target.value)}
             className="bg-[#0f0f0f] border border-[#2a2a2a] text-gray-300 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500"
           >
-            {MODELS.map((m) => (
-              <option key={m.id} value={m.id}>{m.name}</option>
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.provider ? `${m.name} (${m.provider})` : m.name}
+              </option>
             ))}
           </select>
         </div>
@@ -73,7 +106,6 @@ export function ChatWindow({ sessionId }: ChatWindowProps) {
       <div className="flex-1 overflow-y-auto p-6 space-y-4">
         {messages.length === 0 && (
           <div className="text-center text-gray-500 mt-20">
-            <p className="text-4xl mb-4">👋</p>
             <p className="text-lg">Start a new conversation</p>
             <p className="text-sm mt-2">Send a message to begin</p>
           </div>
@@ -91,6 +123,12 @@ export function ChatWindow({ sessionId }: ChatWindowProps) {
           <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-3 text-red-400 text-sm">
             <span>{error}</span>
             <button onClick={clearError} className="ml-3 underline">Dismiss</button>
+          </div>
+        )}
+
+        {modelLoadError && (
+          <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-lg px-4 py-3 text-yellow-300 text-sm">
+            <span>{modelLoadError}</span>
           </div>
         )}
 

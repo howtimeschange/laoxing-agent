@@ -48,7 +48,7 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
   );
 
   const formatTime = (timestamp: number) => {
-    const date = new Date(timestamp * 1000);
+    const date = new Date(timestamp);
     const now = new Date();
     const diff = now.getTime() - date.getTime();
     
@@ -61,7 +61,7 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
   return (
     <aside className="w-64 bg-[#1a1a1a] border-r border-[#2a2a2a] flex flex-col h-full">
       <div className="p-4 border-b border-[#2a2a2a]">
-        <h1 className="text-lg font-bold text-blue-400">⚡ Aegis</h1>
+        <h1 className="text-lg font-bold text-blue-400">Aegis</h1>
         <p className="text-xs text-gray-500 mt-1">Personal AI Agent</p>
       </div>
 
@@ -69,7 +69,7 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
         onClick={onNewSession}
         className="m-3 px-3 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium transition-colors text-white"
       >
-        + New Chat
+        New Chat
       </button>
 
       <div className="px-3 mb-2">

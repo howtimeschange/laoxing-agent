@@ -1,5 +1,14 @@
 import { useState, useCallback, useEffect } from 'react';
-import { createGoal, listGoals, getGoal, stopGoal, restartGoal, type CreateGoalParams } from '@/api/client';
+import {
+  checkGoal,
+  createGoal,
+  evalGoal,
+  listGoals,
+  getGoal,
+  stopGoal,
+  restartGoal,
+  type CreateGoalParams,
+} from '@/api/client';
 import type { Goal } from '@/types';
 
 export function useGoals() {
@@ -39,7 +48,7 @@ export function useGoals() {
     setError(null);
     try {
       const data = await createGoal(params);
-      const newGoal = data.goal as Goal;
+      const newGoal = (data.goal || data) as Goal;
       setGoals((prev) => [newGoal, ...prev]);
       return newGoal;
     } catch (err) {
@@ -84,6 +93,36 @@ export function useGoals() {
     }
   }, []);
 
+  const check = useCallback(async (goalId: string) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const data = await checkGoal(goalId);
+      await fetchGoals();
+      return data;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to check goal');
+      return null;
+    } finally {
+      setIsLoading(false);
+    }
+  }, [fetchGoals]);
+
+  const evaluate = useCallback(async (goalId: string) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const data = await evalGoal(goalId);
+      await fetchGoals();
+      return data;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to evaluate goal');
+      return null;
+    } finally {
+      setIsLoading(false);
+    }
+  }, [fetchGoals]);
+
   useEffect(() => {
     fetchGoals();
   }, [fetchGoals]);
@@ -97,5 +136,7 @@ export function useGoals() {
     create,
     stop,
     restart,
+    check,
+    evaluate,
   };
 }

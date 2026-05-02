@@ -657,7 +657,7 @@ class AegisAgent:
                         tool_result = await self._execute_tool(tool_name, tool_args)
                     except Exception as e:
                         tool_result = f"Error executing {tool_name}: {str(e)}"
-                        log.error("tool_execution_error", tool=tool_name, error=str(e))
+                        log.error("tool_execution_error tool=%s error=%s", tool_name, e)
 
                     # Summarize long tool results
                     if len(tool_result) > 2000:
@@ -678,7 +678,7 @@ class AegisAgent:
                     })
 
             except asyncio.CancelledError:
-                log.info("chat_cancelled", session_id=session_id)
+                log.info("chat_cancelled session_id=%s", session_id)
                 raise
 
         # Save assistant message to DB
@@ -721,7 +721,7 @@ class AegisAgent:
                 ) as response:
                     if response.status != 200:
                         error_text = await response.text()
-                        log.error("llm_api_error", status=response.status, error=error_text)
+                        log.error("llm_api_error status=%s error=%s", response.status, error_text)
                         yield f"\n[LLM API Error: {response.status}]\n"
                         return
 
@@ -752,7 +752,7 @@ class AegisAgent:
                                 break
 
         except aiohttp.ClientError as e:
-            log.error("llm_connection_error", error=str(e))
+            log.error("llm_connection_error error=%s", e)
             yield f"\n[Connection Error: {str(e)}]\n"
 
     def _extract_tool_calls(self, text: str) -> list[dict]:
@@ -802,7 +802,7 @@ class AegisAgent:
             # Wrong arguments
             return f"Error: Invalid arguments for {tool_name}: {e}"
         except Exception as e:
-            log.error("tool_error", tool=tool_name, error=str(e))
+            log.error("tool_error tool=%s error=%s", tool_name, e)
             return f"Error: {tool_name} failed: {str(e)}"
 
     def _summarize_result(self, tool_name: str, result: str) -> str:
@@ -855,7 +855,7 @@ class AegisAgent:
                 try:
                     context[filename] = path.read_text()
                 except Exception as e:
-                    log.warning("failed_to_read_workspace_file", file=filename, error=str(e))
+                    log.warning("failed_to_read_workspace_file file=%s error=%s", filename, e)
 
         return context
 
@@ -1204,7 +1204,7 @@ class AegisAgent:
         Interrupt the current conversation for a session.
         Sets an event that the chat loop checks during execution.
         """
-        log.info("interrupt_requested", session_id=session_id)
+        log.info("interrupt_requested session_id=%s", session_id)
         if session_id not in self._interrupt_events:
             self._interrupt_events[session_id] = asyncio.Event()
         self._interrupt_events[session_id].set()

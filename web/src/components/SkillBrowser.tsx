@@ -40,7 +40,7 @@ export function SkillBrowser() {
 
   const filteredSkills = skills.filter((s) =>
     s.name.toLowerCase().includes(search.toLowerCase()) ||
-    s.description.toLowerCase().includes(search.toLowerCase())
+    (s.description || '').toLowerCase().includes(search.toLowerCase())
   );
 
   return (
@@ -72,7 +72,6 @@ export function SkillBrowser() {
           <div className="text-center text-gray-500 py-8">Loading skills...</div>
         ) : filteredSkills.length === 0 ? (
           <div className="text-center text-gray-500 py-8">
-            <p className="text-4xl mb-4">🛠️</p>
             <p>No skills found</p>
           </div>
         ) : (
@@ -90,7 +89,9 @@ export function SkillBrowser() {
                     </span>
                   )}
                 </div>
-                <p className="text-gray-400 text-sm mb-4">{skill.description}</p>
+                <p className="text-gray-400 text-sm mb-4">
+                  {skill.description || 'No description'}
+                </p>
                 <button
                   onClick={() => handleLoadSkill(skill.id)}
                   disabled={loadingSkill === skill.id}

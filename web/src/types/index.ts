@@ -1,16 +1,22 @@
 // Session types
 export interface Session {
+  id: string;
   session_id: string;
-  title: string;
+  title?: string | null;
   updated_at: number;
-  created_at?: number;
+  created_at: number;
+  channel?: string;
+  user_id?: string;
+  model?: string;
 }
 
 export interface Message {
   id: string;
-  role: 'user' | 'assistant' | 'system';
+  role: 'user' | 'assistant' | 'tool' | 'system';
   content: string;
-  timestamp: number;
+  timestamp?: number;
+  created_at?: number;
+  tool_name?: string | null;
   tool_calls?: ToolCall[];
   tool_results?: ToolResult[];
 }
@@ -33,19 +39,23 @@ export interface Goal {
   id: string;
   title: string;
   goal_text: string;
-  criteria: string;
-  status: 'pending' | 'active' | 'completed' | 'failed' | 'stopped';
+  criteria: string[];
+  status: 'active' | 'paused' | 'completed' | 'failed' | 'stopped';
+  current_version: string;
+  subagent_count?: number;
+  total_tokens?: number;
   created_at: number;
   updated_at: number;
+  completed_at?: number | null;
   events?: GoalEvent[];
 }
 
 export interface GoalEvent {
-  id: string;
+  id?: string | number;
   goal_id: string;
-  type: 'started' | 'progress' | 'completed' | 'failed' | 'stopped';
-  message: string;
-  timestamp: number;
+  event_type: 'started' | 'progress' | 'completed' | 'failed' | 'stopped' | string;
+  details?: Record<string, unknown> | null;
+  created_at: number;
 }
 
 // SSE Event types
@@ -71,8 +81,8 @@ export interface SSEToolResultEvent {
 
 export interface SSEDoneEvent {
   type: 'done';
-  message_id: string;
-  response?: unknown;
+  message_id?: string;
+  response?: string;
 }
 
 export interface SSEErrorEvent {
@@ -85,8 +95,9 @@ export type SSEEvent = SSEChunkEvent | SSEToolCallEvent | SSEToolResultEvent | S
 // Health status
 export interface HealthStatus {
   status: 'ok' | 'degraded' | 'offline';
+  daemon?: 'connected' | 'disconnected';
+  gateway?: string;
   daemon_version?: string;
-  uptime?: number;
 }
 
 // API Response types

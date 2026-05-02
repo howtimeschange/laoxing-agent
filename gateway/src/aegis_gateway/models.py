@@ -24,6 +24,7 @@ class SessionCreateRequest(BaseModel):
 class SessionResponse(BaseModel):
     """Session information."""
     id: str
+    session_id: str
     channel: str
     user_id: str
     created_at: int
@@ -137,6 +138,7 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     daemon: Literal["connected", "disconnected"]
     gateway: str = "0.1.0"
+    daemon_version: str | None = None
 
 
 # ─── API Models ───────────────────────────────────────────────────────────────
@@ -149,9 +151,83 @@ class ModelInfo(BaseModel):
     provider: str | None = None
 
 
+class ProviderInfo(BaseModel):
+    """Information about a model provider."""
+    id: str
+    name: str
+    base_url: str
+    api_key_env: str
+    api_mode: str = "chat_completions"
+    auth_type: str = "api_key"
+
+
+class ModelConfigPublic(BaseModel):
+    """Redacted model configuration safe for API responses."""
+    default: str
+    model: str
+    provider: str
+    base_url: str
+    api_key_env: str
+    api_key_set: bool = False
+    api_mode: str = "chat_completions"
+    max_tokens: int = 8192
+    temperature: float = 0.7
+    timeout: float = 120.0
+
+
+class ConfigResponse(BaseModel):
+    """Gateway-visible daemon configuration."""
+    model: ModelConfigPublic
+    providers: dict[str, ProviderInfo]
+
+
 class ModelsResponse(BaseModel):
     """List of available models."""
+    current: ModelConfigPublic | None = None
+    providers: dict[str, ProviderInfo] = Field(default_factory=dict)
     models: list[ModelInfo]
+
+
+class ModelUpdateRequest(BaseModel):
+    """Patch model configuration."""
+    default: str | None = None
+    model: str | None = None
+    provider: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    api_key_env: str | None = None
+    api_mode: str | None = None
+    max_tokens: int | None = None
+    temperature: float | None = None
+    timeout: float | None = None
+
+
+class ModelTestRequest(ModelUpdateRequest):
+    """Optional model configuration override for connection testing."""
+
+
+class ChannelUpdateRequest(BaseModel):
+    """Patch channel configuration."""
+    enabled: bool | None = None
+    token_env: str | None = None
+    home_channel: str | None = None
+    home_channel_name: str | None = None
+    home_channel_type: str | None = None
+    pairing_enabled: bool | None = None
+    policy: str | None = None
+    settings: dict[str, Any] | None = None
+
+
+class PairingCreateRequest(BaseModel):
+    """Create a pairing request for a channel user."""
+    user_id: str
+    user_name: str | None = None
+
+
+class PairingApproveRequest(BaseModel):
+    """Approve a pending pairing code."""
+    platform: str
+    code: str
 
 
 class ToolInfo(BaseModel):

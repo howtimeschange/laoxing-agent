@@ -10,7 +10,6 @@ POST /{session_id}/messages → send message (streaming SSE)
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import AsyncGenerator
 
@@ -23,14 +22,36 @@ from ..models import (
     SessionDetailResponse,
     SessionListResponse,
 )
-from ..rpc_client import AegisRPCClient, AegisRPCError
+from ..rpc_client import AegisRPCError
+from .deps import get_rpc_client
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
-def get_rpc_client(request: Request) -> AegisRPCClient:
-    """Get RPC client from app state."""
-    return request.app.state.rpc_client
+def _normalize_session(session: dict) -> dict:
+    session_id = session.get("session_id") or session.get("id")
+    return {
+        **session,
+        "id": session.get("id") or session_id,
+        "session_id": session_id,
+        "title": session.get("title"),
+    }
+
+
+def _normalize_session_list(result: dict) -> dict:
+    return {
+        **result,
+        "sessions": [_normalize_session(s) for s in result.get("sessions", [])],
+    }
+
+
+def _normalize_session_detail(result: dict) -> dict:
+    if "session" not in result:
+        return result
+    return {
+        **result,
+        "session": _normalize_session(result["session"]),
+    }
 
 
 @router.get("/", response_model=SessionListResponse)
@@ -43,7 +64,7 @@ async def session_list(
     client = get_rpc_client(request)
     try:
         result = await client.session_list(limit=limit, offset=offset)
-        return result
+        return _normalize_session_list(result)
     except AegisRPCError as e:
         raise HTTPException(status_code=500, detail=e.message)
 
@@ -63,6 +84,8 @@ async def session_create(
             user_id=payload.user_id or "web_user",
             model=payload.model or "default",
         )
+        if "session" in result:
+            result = {**result, "session": _normalize_session(result["session"])}
         return result
     except AegisRPCError as e:
         raise HTTPException(status_code=500, detail=e.message)
@@ -77,7 +100,7 @@ async def session_get(
     client = get_rpc_client(request)
     try:
         result = await client.session_get(session_id)
-        return result
+        return _normalize_session_detail(result)
     except AegisRPCError as e:
         if e.code == -32601:  # METHOD_NOT_FOUND
             raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
@@ -115,46 +138,30 @@ async def session_send_message(
         - type: "error" → error occurred
     """
     client = get_rpc_client(request)
-    event_queue: asyncio.Queue[dict] = asyncio.Queue()
 
-    async def event_generator() -> AsyncGenerator[dict, None]:
-        """Yield SSE events from the queue."""
-        while True:
-            try:
-                event = await asyncio.wait_for(event_queue.get(), timeout=60.0)
-            except asyncio.TimeoutError:
-                # Keep-alive ping
-                yield {"event": "ping", "data": "{}"}
-                continue
+    def encode_sse(event_type: str, event: dict) -> str:
+        return f"event: {event_type}\ndata: {json.dumps(event)}\n\n"
 
-            event_type = event.get("type", "message")
-
-            if event_type == "done":
-                yield {"event": "done", "data": json.dumps(event)}
-                break
-
-            yield {"event": event_type, "data": json.dumps(event)}
-
-    async def call_daemon():
+    async def event_generator() -> AsyncGenerator[str, None]:
+        """Yield SSE events from daemon streaming notifications."""
         try:
-            result = await client.session_send(
+            async for event in client.session_stream(
                 message=payload.message,
                 session_id=session_id,
                 channel=payload.channel or "web",
                 user_id=payload.user_id or "web_user",
                 model=payload.model or "default",
-            )
-            # Send result as done event
-            await event_queue.put({"type": "done", "message_id": result.get("message_id", ""), "response": result.get("response", "")})
+            ):
+                event_type = event.get("type", "message")
+                yield encode_sse(event_type, event)
+                if event_type in ("done", "error"):
+                    break
         except AegisRPCError as e:
-            await event_queue.put({"type": "error", "error": e.message})
-            await event_queue.put({"type": "done"})
+            yield encode_sse("error", {"type": "error", "error": e.message})
+            yield encode_sse("done", {"type": "done", "session_id": session_id})
         except Exception as e:
-            await event_queue.put({"type": "error", "error": str(e)})
-            await event_queue.put({"type": "done"})
-
-    # Start daemon call in background
-    asyncio.create_task(call_daemon())
+            yield encode_sse("error", {"type": "error", "error": str(e)})
+            yield encode_sse("done", {"type": "done", "session_id": session_id})
 
     return StreamingResponse(
         event_generator(),
