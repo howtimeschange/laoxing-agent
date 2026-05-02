@@ -32,6 +32,18 @@
 - **自动加载**：对话中出现相关关键词时激活技能
 - 安装的技能跨会话持久化
 
+### 🧩 模型配置中枢
+- Daemon 统一管理 `default/provider/base_url/api_key_env/api_mode`
+- Gateway 暴露 `/api/config`、`/api/models`、`/api/model`、`/api/model/test`
+- Web Settings 支持查看、测试、保存模型配置
+- API key 只在本机环境变量或本地配置中使用，对外响应自动脱敏
+
+### 🔌 聊天渠道配置
+- 内置 Web/API/Telegram/Feishu/Discord/Slack/Email 等渠道注册表
+- 支持 `channels_list/update/test`、channel directory、pairing code
+- Web Settings 可配置 token env、home channel、pairing policy
+- 当前非 Web 渠道以配置中心和适配器占位为主，具体平台收发适配可继续扩展
+
 ### 💓 环境感知
 - 后台心跳检查邮件、日历、天气
 - 只在重要时刻通知，非每次检查都打扰
@@ -47,6 +59,7 @@
 ### 🏗️ 清晰架构
 - **Daemon** — 纯 Python asyncio，Unix 域套接字上的 JSON-RPC
 - **Gateway** — FastAPI，REST + SSE，传输层（无业务逻辑）
+- **真流式聊天** — Daemon 通过 JSON-RPC notification 输出 `chat_stream_event`，Gateway 转成 SSE
 - **客户端** — React，可编译为 Web / Tauri 桌面 / Capacitor 移动端
 
 ---
@@ -70,9 +83,9 @@
 │  ┌────────────────────────▼──────────────────────────────┐  │
 │  │                    Aegis Gateway                         │  │
 │  │  Python 3.11 — FastAPI + uvicorn                       │  │
-│  │  • REST API（工作空间、记忆、技能、会话）                  │  │
-│  │  • SSE 流式输出（Agent 输出）                           │  │
-│  │  • 多平台适配器（Telegram、飞书等）                       │  │
+│  │  • REST API（配置、渠道、记忆、技能、会话、目标）            │  │
+│  │  • SSE 流式输出（Daemon notification 驱动）              │  │
+│  │  • 多平台渠道配置（Telegram、飞书、Discord、Slack 等）     │  │
 │  │  监听：127.0.0.1:18792                                  │  │
 │  └────────────────────────┬──────────────────────────────┘  │
 │                           │ HTTP/SSE                        │
@@ -114,12 +127,16 @@ aegis init
 ### 运行
 
 ```bash
-# 守护进程
+# 1. 守护进程：监听 ~/.aegis/aegis.sock
 make daemon
 
-# 或启动 Gateway 并打开 Web UI
-make gateway &
-open http://127.0.0.1:18792
+# 2. 另开终端启动 Gateway：监听 127.0.0.1:18792
+make gateway
+
+# 3. 另开终端启动 Web 开发界面
+cd web
+npm run dev -- --host 127.0.0.1
+open http://127.0.0.1:5173
 ```
 
 ---
@@ -129,8 +146,14 @@ open http://127.0.0.1:18792
 ```yaml
 # ~/.aegis/config.yaml
 model:
-  default: minimax/MiniMax-M2.7-highspeed
-  context_length: 200000
+  default: MiniMax-M2.7-highspeed
+  provider: minimax-cn
+  base_url: https://api.minimaxi.com/v1
+  api_key_env: MINIMAX_API_KEY
+  api_mode: chat_completions
+  max_tokens: 8192
+  temperature: 0.7
+  timeout: 120
 
 gateway:
   host: 127.0.0.1
@@ -141,7 +164,17 @@ heartbeat:
 
 safety:
   mode: strict
+
+channels:
+  telegram:
+    enabled: false
+    token_env: TELEGRAM_BOT_TOKEN
+    home_channel: ""
+    pairing_enabled: true
+    policy: pairing
 ```
+
+Web 设置页会读取同一份配置，并通过 Daemon RPC 持久化更新。
 
 ---
 
@@ -153,6 +186,10 @@ aegis/
 │   └── src/aegis/
 │       ├── daemon.py         # 入口点
 │       ├── config.py         # 配置管理
+│       ├── model_registry.py # 模型/provider 注册表
+│       ├── channel_registry.py # 渠道注册表
+│       ├── channel_directory.py # 渠道目录
+│       ├── pairing.py        # 渠道配对码存储
 │       ├── memory/db.py      # SQLite 数据库层
 │       ├── rpc/server.py    # JSON-RPC UDS 服务器
 │       ├── runtime/agent.py  # Agent 运行时（20+ 工具）
@@ -169,6 +206,12 @@ aegis/
 │
 ├── web/                     # React 前端（PWA）
 │   └── src/
+│
+├── desktop/                 # Tauri 2 桌面端脚手架
+│   └── src-tauri/
+│
+├── mobile/                  # Capacitor 8 移动端脚手架
+│   └── capacitor.config.ts
 │
 └── workspace/              # Agent 工作空间模板
     ├── IDENTITY.md          # Agent 身份定义
@@ -198,8 +241,22 @@ make gateway
 # 构建 Web 客户端
 make web
 
+# 桌面端（Tauri 2，复用 web/）
+cd desktop
+npm install
+npm run dev
+
+# 移动端（Capacitor 8，复用 web/dist）
+cd mobile
+npm install
+npm run add:ios
+npm run add:android
+npm run sync
+
 # 运行测试
-make test
+PYTHONPATH=daemon/src .venv/bin/python -m unittest daemon.tests.test_daemon_contracts -v
+PYTHONPATH=gateway/src .venv/bin/python -m unittest gateway.tests.test_rpc_client gateway.tests.test_gateway_routes -v
+cd web && npm run build
 
 # 代码格式化
 make fmt
@@ -216,8 +273,10 @@ make clean
 |------|------|
 | 核心 | Python 3.11, asyncio, aiosqlite, structlog |
 | Agent | 流式 LLM 调用, 20+ 内置工具, 技能系统 |
-| 网关 | FastAPI, uvicorn, SSE |
+| 网关 | FastAPI, uvicorn, JSON-RPC UDS, SSE |
 | 前端 | React 18, TypeScript, Tailwind CSS, Vite |
+| 桌面 | Tauri 2 |
+| 移动 | Capacitor 8 |
 | 安全 | 红/黄/绿分级策略, 审计日志 |
 | 存储 | SQLite (WAL 模式), Markdown 文件 |
 
