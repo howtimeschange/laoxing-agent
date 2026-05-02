@@ -3,7 +3,7 @@ import { useGoals } from '@/hooks/useGoals';
 import type { Goal } from '@/types';
 
 export function GoalPanel() {
-  const { goals, isLoading, error, create, stop, restart, fetchGoals } = useGoals();
+  const { goals, isLoading, error, create, stop, restart, check, evaluate, fetchGoals } = useGoals();
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState('');
   const [goalText, setGoalText] = useState('');
@@ -13,7 +13,12 @@ export function GoalPanel() {
     e.preventDefault();
     if (!title.trim() || !goalText.trim()) return;
     
-    await create({ title, goal_text: goalText, criteria });
+    const parsedCriteria = criteria
+      .split('\n')
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+    await create({ title, goal_text: goalText, criteria: parsedCriteria });
     setTitle('');
     setGoalText('');
     setCriteria('');
@@ -31,8 +36,9 @@ export function GoalPanel() {
           >
             <option value="">All</option>
             <option value="active">Active</option>
-            <option value="pending">Pending</option>
+            <option value="paused">Paused</option>
             <option value="completed">Completed</option>
+            <option value="stopped">Stopped</option>
           </select>
           <button
             onClick={() => setShowForm(true)}
@@ -108,7 +114,6 @@ export function GoalPanel() {
           <div className="text-center text-gray-500 py-8">Loading goals...</div>
         ) : goals.length === 0 ? (
           <div className="text-center text-gray-500 py-8">
-            <p className="text-4xl mb-4">🎯</p>
             <p>No goals yet</p>
             <p className="text-sm mt-2">Create a goal to get started</p>
           </div>
@@ -120,6 +125,8 @@ export function GoalPanel() {
                 goal={goal}
                 onStop={() => stop(goal.id)}
                 onRestart={() => restart(goal.id)}
+                onCheck={() => check(goal.id)}
+                onEvaluate={() => evaluate(goal.id)}
               />
             ))}
           </div>
@@ -133,19 +140,21 @@ interface GoalCardProps {
   goal: Goal;
   onStop: () => void;
   onRestart: () => void;
+  onCheck: () => void;
+  onEvaluate: () => void;
 }
 
-function GoalCard({ goal, onStop, onRestart }: GoalCardProps) {
+function GoalCard({ goal, onStop, onRestart, onCheck, onEvaluate }: GoalCardProps) {
   const statusColors: Record<string, string> = {
-    pending: 'bg-yellow-500/20 text-yellow-400',
     active: 'bg-green-500/20 text-green-400',
+    paused: 'bg-yellow-500/20 text-yellow-400',
     completed: 'bg-blue-500/20 text-blue-400',
     failed: 'bg-red-500/20 text-red-400',
     stopped: 'bg-gray-500/20 text-gray-400',
   };
 
   const formatTime = (timestamp: number) => {
-    return new Date(timestamp * 1000).toLocaleString();
+    return new Date(timestamp).toLocaleString();
   };
 
   return (
@@ -160,10 +169,14 @@ function GoalCard({ goal, onStop, onRestart }: GoalCardProps) {
         </span>
       </div>
 
-      {goal.criteria && (
+      {goal.criteria.length > 0 && (
         <div className="mb-3">
           <p className="text-xs text-gray-500 mb-1">Criteria:</p>
-          <p className="text-sm text-gray-300">{goal.criteria}</p>
+          <ul className="text-sm text-gray-300 space-y-1">
+            {goal.criteria.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -172,6 +185,18 @@ function GoalCard({ goal, onStop, onRestart }: GoalCardProps) {
           Created {formatTime(goal.created_at)}
         </span>
         <div className="flex gap-2">
+          <button
+            onClick={onCheck}
+            className="px-3 py-1 bg-[#2a2a2a] text-gray-300 rounded-lg text-xs hover:bg-[#3a3a3a] transition-colors"
+          >
+            Check
+          </button>
+          <button
+            onClick={onEvaluate}
+            className="px-3 py-1 bg-blue-500/20 text-blue-300 rounded-lg text-xs hover:bg-blue-500/30 transition-colors"
+          >
+            Eval
+          </button>
           {goal.status === 'active' && (
             <button
               onClick={onStop}
@@ -196,17 +221,19 @@ function GoalCard({ goal, onStop, onRestart }: GoalCardProps) {
           <p className="text-xs text-gray-500 mb-2">Timeline</p>
           <div className="space-y-2">
             {goal.events.slice(-5).map((event) => (
-              <div key={event.id} className="flex gap-2 text-xs">
-                <span className="text-gray-500">{formatTime(event.timestamp)}</span>
+              <div key={event.id ?? `${event.event_type}-${event.created_at}`} className="flex gap-2 text-xs">
+                <span className="text-gray-500">{formatTime(event.created_at)}</span>
                 <span className={`px-1.5 py-0.5 rounded ${
-                  event.type === 'completed' ? 'bg-green-500/20 text-green-400' :
-                  event.type === 'failed' ? 'bg-red-500/20 text-red-400' :
-                  event.type === 'stopped' ? 'bg-gray-500/20 text-gray-400' :
+                  event.event_type === 'completed' ? 'bg-green-500/20 text-green-400' :
+                  event.event_type === 'failed' ? 'bg-red-500/20 text-red-400' :
+                  event.event_type === 'stopped' ? 'bg-gray-500/20 text-gray-400' :
                   'bg-blue-500/20 text-blue-400'
                 }`}>
-                  {event.type}
+                  {event.event_type}
                 </span>
-                <span className="text-gray-400">{event.message}</span>
+                <span className="text-gray-400">
+                  {event.details ? JSON.stringify(event.details) : ''}
+                </span>
               </div>
             ))}
           </div>

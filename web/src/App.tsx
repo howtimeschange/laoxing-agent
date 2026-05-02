@@ -5,6 +5,7 @@ import { ChatWindow } from './components/ChatWindow';
 import { GoalPanel } from './components/GoalPanel';
 import { SkillBrowser } from './components/SkillBrowser';
 import { HealthStatus } from './components/HealthStatus';
+import { SettingsPage } from './components/SettingsPage';
 import { createSession, listSessions } from '@/api/client';
 import type { Session } from '@/types';
 
@@ -32,7 +33,7 @@ function Layout() {
       const data = await createSession({ title: 'New conversation' });
       const session = data.session || data;
       await loadSessions();
-      setActiveSessionId(session.session_id);
+      setActiveSessionId(session.session_id || session.id);
       navigate('/');
     } catch (err) {
       console.error('Failed to create session:', err);
@@ -65,8 +66,8 @@ function Layout() {
             element={
               isChatPage && activeSessionId ? (
                 <ChatWindow sessionId={activeSessionId} />
-              ) : (
-                <EmptyState onNewSession={handleNewSession} />
+      ) : (
+        <EmptyState onNewSession={handleNewSession} />
               )
             }
           />
@@ -82,7 +83,6 @@ function Layout() {
 function EmptyState({ onNewSession }: { onNewSession: () => void }) {
   return (
     <main className="flex-1 flex flex-col items-center justify-center bg-[#0f0f0f]">
-      <p className="text-6xl mb-4">👋</p>
       <h2 className="text-2xl text-gray-300 font-medium mb-2">Welcome to Aegis</h2>
       <p className="text-gray-500 mb-6">Select a session or start a new conversation</p>
       <button
@@ -91,26 +91,6 @@ function EmptyState({ onNewSession }: { onNewSession: () => void }) {
       >
         New Chat
       </button>
-    </main>
-  );
-}
-
-function SettingsPage() {
-  return (
-    <main className="flex-1 flex flex-col bg-[#0f0f0f] p-6">
-      <h2 className="text-gray-300 font-medium text-lg mb-6">Settings</h2>
-      <div className="bg-[#1a1a1a] border border-[#2a2a2a] rounded-xl p-6 max-w-2xl">
-        <h3 className="text-gray-200 font-medium mb-4">About Aegis</h3>
-        <p className="text-gray-400 text-sm mb-4">
-          Aegis is a personal AI agent built to assist with various tasks.
-        </p>
-        <div className="space-y-2 text-sm">
-          <div className="flex justify-between">
-            <span className="text-gray-500">Version</span>
-            <span className="text-gray-300">0.1.0</span>
-          </div>
-        </div>
-      </div>
     </main>
   );
 }

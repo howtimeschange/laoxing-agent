@@ -18,14 +18,10 @@ from ..models import (
     GoalListResponse,
     GoalStopResponse,
 )
-from ..rpc_client import AegisRPCClient, AegisRPCError
+from ..rpc_client import AegisRPCError
+from .deps import get_rpc_client
 
 router = APIRouter(prefix="/goals", tags=["goals"])
-
-
-def get_rpc_client(request: Request) -> AegisRPCClient:
-    """Get RPC client from app state."""
-    return request.app.state.rpc_client
 
 
 @router.get("/", response_model=GoalListResponse)
@@ -103,5 +99,37 @@ async def goal_restart(
         return result
     except AegisRPCError as e:
         if e.code == -32601:  # METHOD_NOT_FOUND
+            raise HTTPException(status_code=404, detail=f"Goal not found: {goal_id}")
+        raise HTTPException(status_code=500, detail=e.message)
+
+
+@router.post("/{goal_id}/check", response_model=dict)
+async def goal_check(
+    request: Request,
+    goal_id: str,
+):
+    """Check current GoalMaster status for a goal."""
+    client = get_rpc_client(request)
+    try:
+        result = await client.goal_check(goal_id)
+        return result
+    except AegisRPCError as e:
+        if e.code == -32601:
+            raise HTTPException(status_code=404, detail=f"Goal not found: {goal_id}")
+        raise HTTPException(status_code=500, detail=e.message)
+
+
+@router.post("/{goal_id}/eval", response_model=dict)
+async def goal_eval(
+    request: Request,
+    goal_id: str,
+):
+    """Evaluate criteria for a goal."""
+    client = get_rpc_client(request)
+    try:
+        result = await client.goal_eval(goal_id)
+        return result
+    except AegisRPCError as e:
+        if e.code == -32601:
             raise HTTPException(status_code=404, detail=f"Goal not found: {goal_id}")
         raise HTTPException(status_code=500, detail=e.message)

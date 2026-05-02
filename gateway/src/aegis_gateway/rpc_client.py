@@ -5,10 +5,11 @@ JSON-RPC Client — connects to Aegis daemon via Unix Domain Socket.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncGenerator
 
 import structlog
 
@@ -36,10 +37,12 @@ class AegisRPCClient:
         self.timeout = timeout
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
+        self._request_ids = itertools.count(1)
+        self._request_lock = asyncio.Lock()
 
     async def _ensure_connected(self) -> None:
         """Lazy connect."""
-        if self._writer:
+        if self._writer and not self._writer.is_closing():
             return
         self._reader, self._writer = await asyncio.wait_for(
             asyncio.open_unix_connection(str(self.socket_path)),
@@ -50,29 +53,126 @@ class AegisRPCClient:
         self, method: str, params: dict | None = None
     ) -> dict:
         """Send a JSON-RPC request and return the result."""
-        await self._ensure_connected()
+        async with self._request_lock:
+            await self._ensure_connected()
+            assert self._reader is not None
+            assert self._writer is not None
 
-        request = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": method,
-            "params": params or {},
-        }
+            request_id = next(self._request_ids)
+            request = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": params or {},
+            }
 
-        self._writer.write((json.dumps(request) + "\n").encode())
-        await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
+            try:
+                self._writer.write((json.dumps(request) + "\n").encode())
+                await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
 
-        line = await asyncio.wait_for(self._reader.readline(), timeout=self.timeout)
-        if not line:
-            raise ConnectionError("Daemon closed connection")
+                line = await asyncio.wait_for(
+                    self._reader.readline(),
+                    timeout=self.timeout,
+                )
+            except (BrokenPipeError, ConnectionResetError, OSError, asyncio.TimeoutError):
+                await self._reset_connection()
+                raise
 
-        response = json.loads(line.decode())
+            if not line:
+                await self._reset_connection()
+                raise ConnectionError("Daemon closed connection")
 
-        if "error" in response:
-            err = response["error"]
-            raise AegisRPCError(err["code"], err["message"], err.get("data"))
+            try:
+                response = json.loads(line.decode())
+            except json.JSONDecodeError as exc:
+                await self._reset_connection()
+                raise ConnectionError("Daemon returned invalid JSON") from exc
 
-        return response["result"]
+            if response.get("id") != request_id:
+                raise ConnectionError(
+                    f"Daemon response id mismatch: expected {request_id}, got {response.get('id')}"
+                )
+
+            if "error" in response:
+                err = response["error"]
+                raise AegisRPCError(err["code"], err["message"], err.get("data"))
+
+            if "result" not in response:
+                raise ConnectionError("Daemon response missing result")
+
+            return response["result"]
+
+    async def _send_stream_request(
+        self,
+        method: str,
+        params: dict | None = None,
+        event_method: str = "chat_stream_event",
+    ) -> AsyncGenerator[dict, None]:
+        """Send a JSON-RPC request that returns notification events."""
+        async with self._request_lock:
+            await self._ensure_connected()
+            assert self._reader is not None
+            assert self._writer is not None
+
+            request_id = next(self._request_ids)
+            request = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": params or {},
+            }
+
+            try:
+                self._writer.write((json.dumps(request) + "\n").encode())
+                await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
+
+                while True:
+                    line = await asyncio.wait_for(
+                        self._reader.readline(),
+                        timeout=self.timeout,
+                    )
+                    if not line:
+                        await self._reset_connection()
+                        raise ConnectionError("Daemon closed connection")
+
+                    try:
+                        response = json.loads(line.decode())
+                    except json.JSONDecodeError as exc:
+                        await self._reset_connection()
+                        raise ConnectionError("Daemon returned invalid JSON") from exc
+
+                    if response.get("id") == request_id and "error" in response:
+                        err = response["error"]
+                        raise AegisRPCError(err["code"], err["message"], err.get("data"))
+
+                    if response.get("id") == request_id and "result" in response:
+                        event = response["result"]
+                    elif response.get("method") == event_method:
+                        event = response.get("params", {})
+                    else:
+                        raise ConnectionError(
+                            f"Unexpected daemon stream message: {response}"
+                        )
+
+                    yield event
+
+                    if event.get("type") == "done":
+                        break
+            except (BrokenPipeError, ConnectionResetError, OSError, asyncio.TimeoutError):
+                await self._reset_connection()
+                raise
+
+    async def _reset_connection(self) -> None:
+        """Drop a broken socket so the next request reconnects."""
+        writer = self._writer
+        self._reader = None
+        self._writer = None
+        if writer and not writer.is_closing():
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
 
     async def close(self) -> None:
         if self._writer:
@@ -90,6 +190,51 @@ class AegisRPCClient:
     async def health(self) -> dict:
         """Check daemon health."""
         return await self._send_request("ping")
+
+    # ─── Config / Model Methods ───────────────────────────────────────────────
+
+    async def config_get(self) -> dict:
+        """Get redacted daemon configuration."""
+        return await self._send_request("config_get")
+
+    async def models_list(self) -> dict:
+        """List configured and curated models."""
+        return await self._send_request("models_list")
+
+    async def model_update(self, payload: dict[str, Any]) -> dict:
+        """Update persisted model configuration."""
+        return await self._send_request("model_update", payload)
+
+    async def model_test(self, payload: dict[str, Any] | None = None) -> dict:
+        """Test model connectivity with optional overrides."""
+        return await self._send_request("model_test", payload or {})
+
+    # ─── Channel Methods ──────────────────────────────────────────────────────
+
+    async def channels_list(self) -> dict:
+        """List channel configs, directory entries, and pairing state."""
+        return await self._send_request("channels_list")
+
+    async def channel_update(self, payload: dict[str, Any]) -> dict:
+        """Update one channel configuration."""
+        return await self._send_request("channel_update", payload)
+
+    async def channel_test(self, payload: dict[str, Any]) -> dict:
+        """Test one channel configuration."""
+        return await self._send_request("channel_test", payload)
+
+    async def pairing_create(self, payload: dict[str, Any]) -> dict:
+        """Create a pairing request/code."""
+        return await self._send_request("pairing_create", payload)
+
+    async def pairing_approve(self, payload: dict[str, Any]) -> dict:
+        """Approve a pairing code."""
+        return await self._send_request("pairing_approve", payload)
+
+    async def pairing_list(self, platform: str | None = None) -> dict:
+        """List pending and approved pairing entries."""
+        params = {"platform": platform} if platform else {}
+        return await self._send_request("pairing_list", params)
 
     # ─── Session Methods ──────────────────────────────────────────────────────
 
@@ -139,6 +284,27 @@ class AegisRPCClient:
             "model": model,
         })
 
+    async def session_stream(
+        self,
+        message: str,
+        session_id: str,
+        channel: str = "web",
+        user_id: str = "web_user",
+        model: str = "default",
+    ) -> AsyncGenerator[dict, None]:
+        """Send a chat message and yield streaming response events."""
+        async for event in self._send_stream_request(
+            "chat_stream",
+            {
+                "message": message,
+                "session_id": session_id,
+                "channel": channel,
+                "user_id": user_id,
+                "model": model,
+            },
+        ):
+            yield event
+
     # ─── Goal Methods ────────────────────────────────────────────────────────
 
     async def goal_create(
@@ -181,8 +347,14 @@ class AegisRPCClient:
     async def memory_query(self, query: str) -> dict:
         return await self._send_request("memory_query", {"query": query})
 
+    async def memory_list(self, limit: int = 100, category: str | None = None) -> dict:
+        return await self._send_request("memory_list", {"limit": limit, "category": category})
+
     async def memory_write(self, key: str, value: str, source: str = "agent") -> dict:
         return await self._send_request("memory_write", {"key": key, "value": value, "source": source})
+
+    async def memory_delete(self, memory_id: str) -> dict:
+        return await self._send_request("memory_delete", {"memory_id": memory_id})
 
     async def skills_list(self) -> dict:
         return await self._send_request("skills_list")
@@ -204,6 +376,15 @@ class AegisRPCClient:
 
     async def heartbeat_trigger(self) -> dict:
         return await self._send_request("heartbeat_trigger")
+
+    async def heartbeat_status(self) -> dict:
+        return await self._send_request("heartbeat_status")
+
+    async def goal_check(self, goal_id: str) -> dict:
+        return await self._send_request("goal_check", {"goal_id": goal_id})
+
+    async def goal_eval(self, goal_id: str) -> dict:
+        return await self._send_request("goal_eval", {"goal_id": goal_id})
 
 
 # Alias for backwards compatibility

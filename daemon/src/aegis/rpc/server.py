@@ -10,19 +10,39 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Coroutine
 
+import aiohttp
 import structlog
 
+from aegis.channel_directory import ChannelDirectory
+from aegis.channel_registry import channel_defaults, channel_registry_dict
+from aegis.config import AegisConfig
+from aegis.pairing import PairingStore
 from aegis.memory.db import Database
 from aegis.runtime.agent import AegisAgent
 from aegis.safety.policy import SafetyPolicy, SafetyLevel
 from aegis.goal_mode.master import GoalMaster
-from aegis.config import AegisConfig
+from aegis.model_registry import curated_models, provider_defaults, provider_dict
 
 log = structlog.get_logger()
+
+
+def _session_to_dict(session) -> dict:
+    return {
+        "id": session.id,
+        "session_id": session.id,
+        "title": getattr(session, "title", None),
+        "channel": session.channel,
+        "user_id": session.user_id,
+        "created_at": session.created_at,
+        "updated_at": session.updated_at,
+        "model": session.model,
+    }
+
 
 class JSONRPCError(Exception):
     def __init__(self, code: int, message: str, data: Any = None):
@@ -51,9 +71,14 @@ class AegisRPCServer:
         self.db = db
         self.socket_path = socket_path
         self.config = config or AegisConfig()
+        self.config_path = Path.home() / ".aegis" / "config.yaml"
+        self.aegis_home = self.config_path.parent
+        self.channel_directory = ChannelDirectory(self.aegis_home / "channel_directory.json")
+        self.pairing_store = PairingStore(self.aegis_home / "pairing")
         self.agent = agent or AegisAgent(db, config=self._agent_config_from_aegis_config(self.config))
         self.safety = SafetyPolicy(workspace_path=self.config.workspace_dir)
         self.goal_master = GoalMaster(db, self.config, self.agent)
+        self.model_tester = self._test_model_config
         self._running = False
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -67,12 +92,20 @@ class AegisRPCServer:
             skills_path=config.skills_dir,
             llm=LLMConfig(
                 api_base=config.model.base_url,
-                api_key=config.model.api_key,
-                default_model=config.model.model,
+                api_key=config.model.resolved_api_key(),
+                default_model=config.model.default,
                 max_tokens=config.model.max_tokens,
                 temperature=config.model.temperature,
+                timeout=config.model.timeout,
             ),
         )
+
+    def _refresh_agent_config(self) -> None:
+        if hasattr(self.agent, "config"):
+            self.agent.config = self._agent_config_from_aegis_config(self.config)
+
+    def _persist_config(self) -> None:
+        self.config.save_to_file(self.config_path)
 
     async def serve(self) -> None:
         # Remove existing socket file
@@ -136,6 +169,8 @@ class AegisRPCServer:
         # Execute with error handling
         try:
             result = await handler(params)
+            if result is None:
+                return None
             return {
                 "jsonrpc": "2.0",
                 "id": request_id,
@@ -161,6 +196,11 @@ class AegisRPCServer:
             {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
         )
 
+    async def _send_notification(self, method: str, params: dict) -> None:
+        await self._send_response(
+            {"jsonrpc": "2.0", "method": method, "params": params}
+        )
+
     @staticmethod
     def _error_response(
         request_id: Any, code: int, message: str, data: Any = None
@@ -181,6 +221,251 @@ class AegisRPCServer:
             "status": "running",
             "version": "0.1.0",
         }
+
+    async def _rpc_config_get(self, params: dict) -> dict:
+        return {
+            "model": self.config.model.to_public_dict(),
+            "providers": provider_dict(),
+            "channels": {
+                channel_id: channel.to_public_dict()
+                for channel_id, channel in self.config.channels.items()
+            },
+            "channel_registry": channel_registry_dict(),
+        }
+
+    async def _rpc_models_list(self, params: dict) -> dict:
+        models = curated_models()
+        current_id = self.config.model.default
+        if current_id and not any(m["id"] == current_id for m in models):
+            models.insert(
+                0,
+                {
+                    "id": current_id,
+                    "name": current_id,
+                    "provider": self.config.model.provider,
+                },
+            )
+        return {
+            "current": self.config.model.to_public_dict(),
+            "providers": provider_dict(),
+            "models": models,
+        }
+
+    async def _rpc_model_update(self, params: dict) -> dict:
+        from aegis.config import ModelConfig
+
+        provider_id = params.get("provider", self.config.model.provider)
+        defaults = provider_defaults(provider_id)
+        current = self.config.model.to_dict()
+        provider_changed = provider_id != current.get("provider")
+        merged = {
+            **current,
+            "provider": provider_id,
+            "default": params.get("default") or params.get("model") or current.get("default"),
+            "base_url": params.get("base_url") or (defaults.base_url if provider_changed else current.get("base_url")),
+            "api_key_env": params.get("api_key_env") or (defaults.api_key_env if provider_changed else current.get("api_key_env")),
+            "api_mode": params.get("api_mode") or (defaults.api_mode if provider_changed else current.get("api_mode")),
+            "max_tokens": params.get("max_tokens", current.get("max_tokens", 8192)),
+            "temperature": params.get("temperature", current.get("temperature", 0.7)),
+            "timeout": params.get("timeout", current.get("timeout", 120.0)),
+        }
+        if "api_key" in params:
+            merged["api_key"] = params.get("api_key") or ""
+
+        self.config.model = ModelConfig.from_dict(merged)
+        self._refresh_agent_config()
+        self._persist_config()
+        return {
+            "ok": True,
+            "model": self.config.model.to_public_dict(),
+        }
+
+    async def _rpc_model_test(self, params: dict) -> dict:
+        from aegis.config import ModelConfig
+
+        if params:
+            merged = {**self.config.model.to_dict(), **params}
+            model_config = ModelConfig.from_dict(merged)
+        else:
+            model_config = self.config.model
+        return await self.model_tester(model_config)
+
+    def _channel_config_for(self, channel_id: str):
+        from aegis.config import ChannelConfig
+
+        current = self.config.channels.get(channel_id)
+        if current:
+            return current
+        defaults = channel_defaults(channel_id)
+        return ChannelConfig(
+            id=channel_id,
+            token_env=defaults.token_env,
+            policy="disabled" if not defaults.supports_pairing else "pairing",
+            pairing_enabled=defaults.supports_pairing,
+        )
+
+    def _channel_response(self, channel_id: str) -> dict[str, Any]:
+        defaults = channel_defaults(channel_id)
+        config = self._channel_config_for(channel_id)
+        return {
+            **defaults.to_dict(),
+            **config.to_public_dict(),
+            "name": defaults.name,
+            "home_env": defaults.home_env,
+            "supports_pairing": defaults.supports_pairing,
+            "supports_directory": defaults.supports_directory,
+            "adapter": defaults.adapter,
+            "policies": list(defaults.policies),
+            "directory": self.channel_directory.entries(channel_id),
+        }
+
+    async def _rpc_channels_list(self, params: dict) -> dict:
+        channel_ids = set(channel_registry_dict().keys()) | set(self.config.channels.keys())
+        return {
+            "channels": [
+                self._channel_response(channel_id)
+                for channel_id in sorted(channel_ids)
+            ],
+            "registry": channel_registry_dict(),
+            "directory": self.channel_directory.load(),
+            "pairing": {
+                "pending": self.pairing_store.pending(),
+                "approved": self.pairing_store.approved(),
+            },
+        }
+
+    async def _rpc_channel_update(self, params: dict) -> dict:
+        from aegis.config import ChannelConfig
+
+        channel_id = params["id"]
+        defaults = channel_defaults(channel_id)
+        current = self._channel_config_for(channel_id).to_dict()
+        settings = params.get("settings", current.get("settings", {}))
+        merged = {
+            **current,
+            "id": channel_id,
+            "enabled": params.get("enabled", current.get("enabled", False)),
+            "token_env": params.get("token_env") or current.get("token_env") or defaults.token_env,
+            "home_channel": params.get("home_channel", current.get("home_channel", "")),
+            "pairing_enabled": params.get("pairing_enabled", current.get("pairing_enabled", defaults.supports_pairing)),
+            "policy": params.get("policy", current.get("policy", "pairing" if defaults.supports_pairing else "disabled")),
+            "settings": settings if isinstance(settings, dict) else {},
+        }
+        self.config.channels[channel_id] = ChannelConfig.from_dict(merged)
+        if merged["home_channel"]:
+            self.channel_directory.record(
+                platform=channel_id,
+                channel_id=merged["home_channel"],
+                name=params.get("home_channel_name") or merged["home_channel"],
+                channel_type=params.get("home_channel_type", "dm"),
+            )
+        self._persist_config()
+        return {
+            "ok": True,
+            "channel": self._channel_response(channel_id),
+        }
+
+    async def _rpc_channel_test(self, params: dict) -> dict:
+        channel_id = params["id"]
+        config = self._channel_config_for(channel_id)
+        defaults = channel_defaults(channel_id)
+        if not config.resolved_token() and config.token_env:
+            return {
+                "ok": False,
+                "status": "missing_token",
+                "channel": channel_id,
+                "token_env": config.token_env,
+            }
+        return {
+            "ok": bool(config.enabled or defaults.adapter == "builtin"),
+            "status": "configured" if (config.enabled or defaults.adapter == "builtin") else "disabled",
+            "channel": channel_id,
+            "adapter": defaults.adapter,
+            "home_channel": config.home_channel,
+        }
+
+    async def _rpc_pairing_create(self, params: dict) -> dict:
+        created = self.pairing_store.create_request(
+            platform=params["platform"],
+            user_id=params["user_id"],
+            user_name=params.get("user_name", ""),
+        )
+        return created
+
+    async def _rpc_pairing_approve(self, params: dict) -> dict:
+        approved = self.pairing_store.approve(params["platform"], params["code"])
+        if approved is None:
+            raise JSONRPCError(INVALID_PARAMS, "Invalid or expired pairing code")
+        return {"ok": True, "approved": approved}
+
+    async def _rpc_pairing_list(self, params: dict) -> dict:
+        platform = params.get("platform")
+        return {
+            "pending": self.pairing_store.pending(platform),
+            "approved": self.pairing_store.approved(platform),
+        }
+
+    async def _test_model_config(self, model_config) -> dict:
+        api_key = model_config.resolved_api_key()
+        if not api_key:
+            return {
+                "ok": False,
+                "status": "missing_api_key",
+                "error": f"Missing API key. Set {model_config.api_key_env or 'api_key'}.",
+                "model": model_config.default,
+                "provider": model_config.provider,
+                "base_url": model_config.base_url,
+            }
+
+        started = time.perf_counter()
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model_config.default,
+            "messages": [{"role": "user", "content": "ping"}],
+            "stream": False,
+            "max_tokens": 8,
+            "temperature": 0,
+        }
+        try:
+            timeout = aiohttp.ClientTimeout(total=min(float(model_config.timeout or 30), 30.0))
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(
+                    f"{model_config.base_url.rstrip('/')}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                ) as response:
+                    text = await response.text()
+                    latency_ms = int((time.perf_counter() - started) * 1000)
+                    if 200 <= response.status < 300:
+                        return {
+                            "ok": True,
+                            "status": "ok",
+                            "latency_ms": latency_ms,
+                            "model": model_config.default,
+                            "provider": model_config.provider,
+                            "base_url": model_config.base_url,
+                        }
+                    return {
+                        "ok": False,
+                        "status": f"http_{response.status}",
+                        "latency_ms": latency_ms,
+                        "error": text[:500],
+                        "model": model_config.default,
+                        "provider": model_config.provider,
+                        "base_url": model_config.base_url,
+                    }
+        except Exception as e:
+            return {
+                "ok": False,
+                "status": "connection_error",
+                "error": str(e),
+                "model": model_config.default,
+                "provider": model_config.provider,
+                "base_url": model_config.base_url,
+            }
 
     # agent.chat → returns events as they come (simplified: returns final response)
     async def _rpc_chat(self, params: dict) -> dict:
@@ -210,29 +495,66 @@ class AegisRPCServer:
                 model=model,
             )
 
-        # Add user message
-        await self.db.add_message(
-            message_id=str(uuid.uuid4()),
-            session_id=session_id,
-            role="user",
-            content=message,
-        )
-
         # Run agent conversation
-        response_text = await self.agent.chat(
+        response_chunks = []
+        async for chunk in self.agent.chat(
             session_id=session_id,
-            model=model,
-        )
-
-        # Add assistant message
-        await self.db.add_message(
-            message_id=str(uuid.uuid4()),
-            session_id=session_id,
-            role="assistant",
-            content=response_text,
-        )
+            message=message,
+            model_override=model,
+        ):
+            response_chunks.append(chunk)
+        response_text = "".join(response_chunks)
 
         return {"response": response_text, "session_id": session_id}
+
+    async def _rpc_chat_stream(self, params: dict) -> None:
+        """
+        Send a chat message and emit JSON-RPC notifications for each chunk.
+        """
+        message: str = params["message"]
+        session_id: str = params["session_id"]
+        channel: str = params.get("channel", "cli")
+        user_id: str = params.get("user_id", "local")
+        model: str = params.get("model", "default")
+
+        session = await self.db.get_session(session_id)
+        if not session:
+            await self.db.create_session(
+                session_id=session_id,
+                channel=channel,
+                user_id=user_id,
+                model=model,
+            )
+
+        try:
+            async for chunk in self.agent.chat(
+                session_id=session_id,
+                message=message,
+                model_override=model,
+            ):
+                await self._send_notification(
+                    "chat_stream_event",
+                    {
+                        "type": "chunk",
+                        "content": chunk,
+                        "session_id": session_id,
+                    },
+                )
+            await self._send_notification(
+                "chat_stream_event",
+                {"type": "done", "session_id": session_id},
+            )
+        except Exception as e:
+            log.error("chat_stream_error", session_id=session_id, error=str(e))
+            await self._send_notification(
+                "chat_stream_event",
+                {"type": "error", "error": str(e), "session_id": session_id},
+            )
+            await self._send_notification(
+                "chat_stream_event",
+                {"type": "done", "session_id": session_id},
+            )
+        return None
 
     # agent.interrupt → stop current run
     async def _rpc_interrupt(self, params: dict) -> dict:
@@ -254,6 +576,29 @@ class AegisRPCServer:
         await self.db.memory_write(key, value, source=source)
         await self.db.memory_log_event(key, "write")
         return {"ok": True}
+
+    async def _rpc_memory_list(self, params: dict) -> dict:
+        limit: int = params.get("limit", 100)
+        entries = await self.db.memory_all()
+        return {
+            "memory": [
+                {
+                    "key": entry.key,
+                    "value": entry.value,
+                    "updated_at": entry.updated_at,
+                    "source": entry.source,
+                    "tags": entry.tags or [],
+                }
+                for entry in list(entries)[:limit]
+            ]
+        }
+
+    async def _rpc_memory_delete(self, params: dict) -> dict:
+        memory_id: str = params.get("memory_id") or params["key"]
+        deleted = await self.db.memory_delete(memory_id)
+        if deleted:
+            await self.db.memory_log_event(memory_id, "delete")
+        return {"ok": deleted, "memory_id": memory_id}
 
     # skills.list → installed skills
     async def _rpc_skills_list(self, params: dict) -> dict:
@@ -323,6 +668,12 @@ class AegisRPCServer:
         # Would trigger the heartbeat scheduler here
         return {"ok": True}
 
+    async def _rpc_heartbeat_status(self, params: dict) -> dict:
+        return {
+            "status": "ok",
+            "checked_at": self.db._now_ms(),
+        }
+
     # audit.recent → get recent audit events
     async def _rpc_audit_recent(self, params: dict) -> dict:
         limit: int = params.get("limit", 50)
@@ -354,14 +705,7 @@ class AegisRPCServer:
         sessions = await self.db.list_sessions(limit, offset)
         return {
             "sessions": [
-                {
-                    "id": s.id,
-                    "channel": s.channel,
-                    "user_id": s.user_id,
-                    "created_at": s.created_at,
-                    "updated_at": s.updated_at,
-                    "model": s.model,
-                }
+                _session_to_dict(s)
                 for s in sessions
             ]
         }
@@ -373,14 +717,7 @@ class AegisRPCServer:
             raise JSONRPCError(METHOD_NOT_FOUND, f"Session not found: {session_id}")
         messages = await self.db.get_messages(session_id)
         return {
-            "session": {
-                "id": session.id,
-                "channel": session.channel,
-                "user_id": session.user_id,
-                "created_at": session.created_at,
-                "updated_at": session.updated_at,
-                "model": session.model,
-            },
+            "session": _session_to_dict(session),
             "messages": [
                 {
                     "id": m.id,
@@ -414,15 +751,7 @@ class AegisRPCServer:
             model=model,
             title=title,
         )
-        return {
-            "session": {
-                "session_id": session.id,
-                "channel": session.channel,
-                "user_id": session.user_id,
-                "created_at": session.created_at,
-                "model": session.model,
-            }
-        }
+        return {"session": _session_to_dict(session)}
 
     # ─── Goal Mode ─────────────────────────────────────────────────────────
 
@@ -527,6 +856,8 @@ class AegisRPCServer:
     async def _rpc_goal_stop(self, params: dict) -> dict:
         goal_id = params["goal_id"]
         reason = params.get("reason", "user_stopped")
+        if hasattr(self.goal_master, "stop_goal"):
+            await self.goal_master.stop_goal(goal_id)
         await self.db.goal_update_status(goal_id, "stopped")
         await self.db.goal_event_log(goal_id, "stopped", {"reason": reason})
         return {"goal_id": goal_id, "status": "stopped"}
@@ -534,23 +865,10 @@ class AegisRPCServer:
     async def _rpc_goal_eval(self, params: dict) -> dict:
         """Evaluate goal criteria — called by Master Agent periodically."""
         goal_id = params["goal_id"]
-        goal = await self.db.goal_get(goal_id)
-        if not goal:
+        result = await self.goal_master.evaluate_goal(goal_id)
+        if result.get("success") is False:
             raise JSONRPCError(METHOD_NOT_FOUND, f"Goal not found: {goal_id}")
-
-        # For now, auto-eval: check if criteria are met based on test results
-        # This is a placeholder — the actual Master Agent will do smarter evaluation
-        criteria_results = {}
-        for criterion in goal.criteria:
-            # Placeholder: mark as "unknown" — requires actual verification
-            criteria_results[criterion] = "unknown"
-
-        return {
-            "goal_id": goal_id,
-            "status": goal.status,
-            "criteria_results": criteria_results,
-            "all_met": False,  # Placeholder
-        }
+        return result
 
     # ─── Goal Mode (via GoalMaster) ───────────────────────────────────────────
 

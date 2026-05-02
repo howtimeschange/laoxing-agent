@@ -343,11 +343,31 @@ class GoalMaster:
                 # Default: mark as unknown (requires human evaluation)
                 criteria_results[criterion] = "unknown"
 
-        all_met = all(r in ("pass", "unknown") for r in criteria_results.values())
+        all_met = bool(criteria_results) and all(
+            r == "pass" for r in criteria_results.values()
+        )
 
         return {
             "all_met": all_met,
             "criteria_results": criteria_results,
+        }
+
+    async def evaluate_goal(self, goal_id: str) -> dict[str, Any]:
+        """Evaluate persisted goal criteria without running subagents."""
+        goal = await self.db.goal_get(goal_id)
+        if not goal:
+            return {"success": False, "error": f"Goal not found: {goal_id}"}
+
+        criteria_result = await self._evaluate_criteria(goal)
+        await self.db.goal_event_log(goal_id, "criteria_check", {
+            "all_met": criteria_result["all_met"],
+            "results": criteria_result["criteria_results"],
+        })
+        return {
+            "goal_id": goal_id,
+            "status": goal.status,
+            "criteria_results": criteria_result["criteria_results"],
+            "all_met": criteria_result["all_met"],
         }
 
     async def _evaluate_test_criterion(self, criterion: str, goal: Goal) -> str:

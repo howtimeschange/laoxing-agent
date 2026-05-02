@@ -9,14 +9,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from ..models import HealthResponse
-from ..rpc_client import AegisRPCClient, AegisRPCError
+from ..rpc_client import AegisRPCError
+from .deps import get_rpc_client
 
 router = APIRouter(tags=["health"])
-
-
-def get_rpc_client(request: Request) -> AegisRPCClient:
-    """Get RPC client from app state."""
-    return request.app.state.rpc_client
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -30,13 +26,14 @@ async def health_check(request: Request):
     daemon_ok = False
 
     try:
-        await client.health()
+        daemon_health = await client.health()
         daemon_ok = True
     except (AegisRPCError, ConnectionError, OSError):
-        pass
+        daemon_health = {}
 
     return HealthResponse(
         status="ok" if daemon_ok else "degraded",
         daemon="connected" if daemon_ok else "disconnected",
         gateway="0.1.0",
+        daemon_version=daemon_health.get("version") if daemon_ok else None,
     )

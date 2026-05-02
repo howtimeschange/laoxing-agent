@@ -27,6 +27,7 @@ class Session:
     model: str
     system_prompt: str | None = None
     metadata: dict | None = None
+    title: str | None = None
 
 
 @dataclass
@@ -241,14 +242,27 @@ class Database:
         channel: str,
         user_id: str,
         model: str,
+        title: str | None = None,
         system_prompt: str | None = None,
         metadata: dict | None = None,
     ) -> Session:
         now = self._now_ms()
+        session_metadata = dict(metadata or {})
+        if title is not None:
+            session_metadata["title"] = title
         await self.conn.execute(
             """INSERT INTO sessions (id, channel, user_id, created_at, updated_at, model, system_prompt, metadata)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (session_id, channel, user_id, now, now, model, system_prompt, json.dumps(metadata) if metadata else None),
+            (
+                session_id,
+                channel,
+                user_id,
+                now,
+                now,
+                model,
+                system_prompt,
+                json.dumps(session_metadata) if session_metadata else None,
+            ),
         )
         await self.conn.commit()
         return Session(
@@ -259,13 +273,13 @@ class Database:
             updated_at=now,
             model=model,
             system_prompt=system_prompt,
-            metadata=metadata,
+            metadata=session_metadata or None,
+            title=title,
         )
 
     async def get_session(self, session_id: str) -> Session | None:
-        row = await self.conn.execute_fetchone(
-            "SELECT * FROM sessions WHERE id = ?", (session_id,)
-        )
+        cursor = await self.conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,))
+        row = await cursor.fetchone()
         if not row:
             return None
         return self._row_to_session(row)
@@ -339,9 +353,8 @@ class Database:
     # ─── Memory ──────────────────────────────────────────────────────────────
 
     async def memory_read(self, key: str) -> MemoryEntry | None:
-        row = await self.conn.execute_fetchone(
-            "SELECT * FROM memory WHERE key = ?", (key,)
-        )
+        cursor = await self.conn.execute("SELECT * FROM memory WHERE key = ?", (key,))
+        row = await cursor.fetchone()
         if not row:
             return None
         return self._row_to_memory(row)
@@ -406,9 +419,8 @@ class Database:
         return [self._row_to_skill(r) for r in rows]
 
     async def skill_get(self, skill_id: str) -> Skill | None:
-        row = await self.conn.execute_fetchone(
-            "SELECT * FROM skills WHERE id = ?", (skill_id,)
-        )
+        cursor = await self.conn.execute("SELECT * FROM skills WHERE id = ?", (skill_id,))
+        row = await cursor.fetchone()
         if not row:
             return None
         return self._row_to_skill(row)
@@ -524,9 +536,10 @@ class Database:
     # ─── Heartbeat State ─────────────────────────────────────────────────────
 
     async def heartbeat_get(self, key: str) -> str | None:
-        row = await self.conn.execute_fetchone(
+        cursor = await self.conn.execute(
             "SELECT value FROM heartbeat_state WHERE key = ?", (key,)
         )
+        row = await cursor.fetchone()
         return row[0] if row else None
 
     async def heartbeat_set(self, key: str, value: str) -> None:
@@ -737,11 +750,13 @@ class Database:
 
     @staticmethod
     def _row_to_session(row: tuple) -> Session:
+        metadata = json.loads(row[7]) if row[7] else None
         return Session(
             id=row[0], channel=row[1], user_id=row[2],
             created_at=row[3], updated_at=row[4], model=row[5],
             system_prompt=row[6],
-            metadata=json.loads(row[7]) if row[7] else None,
+            metadata=metadata,
+            title=metadata.get("title") if metadata else None,
         )
 
     @staticmethod
