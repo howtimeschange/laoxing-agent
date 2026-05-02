@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+.env
+.venv/
+venv/
+ENV/
+*.egg-info/
+dist/
+build/
+*.egg
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Aegis runtime data (local only)
+.aegis/
+.aegis_db/
+*.sock
+*.db
+*.db-wal
+*.db-shm
+
+# Node / web build
+web/dist/
+web/node_modules/
+gateway/.venv/
+gateway/__pycache__/
+
+# Logs
+*.log
+logs/
+
+# Secrets
+.env
+*.pem
+*.key

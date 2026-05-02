@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aegis-gateway"
+version = "0.1.0"
+description = "Aegis FastAPI gateway"
+requires-python = ">=3.9"
+dependencies = [
+    "fastapi>=0.104",
+    "uvicorn[standard]>=0.24",
+    "aiofiles>=23.0",
+    "sse-starlette>=1.8",
+    "aiohttp>=3.9",
+]
+
+[project.scripts]
+aegis-gateway = "aegis_gateway.main:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
