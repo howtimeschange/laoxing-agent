@@ -209,6 +209,61 @@ class AegisRPCClient:
         """Test model connectivity with optional overrides."""
         return await self._send_request("model_test", payload or {})
 
+    async def model_aliases_list(self) -> dict:
+        """List built-in model aliases."""
+        return await self._send_request("model_aliases_list")
+
+    async def model_switch(self, model: str, provider: str | None = None) -> dict:
+        """Switch default model."""
+        params = {"model": model}
+        if provider:
+            params["provider"] = provider
+        return await self._send_request("model_switch", params)
+
+    async def provider_test(self, payload: dict[str, Any]) -> dict:
+        """Test one provider/model configuration."""
+        return await self._send_request("provider_test", payload)
+
+    # ─── Tool / Terminal / Command Methods ───────────────────────────────────
+
+    async def tools_list(self) -> dict:
+        """List registered tools and toolsets."""
+        return await self._send_request("tools_list")
+
+    async def tool_call(self, name: str, arguments: dict[str, Any] | None = None) -> dict:
+        """Call one registered tool."""
+        return await self._send_request("tool_call", {"name": name, "arguments": arguments or {}})
+
+    async def terminal_backends(self) -> dict:
+        """List terminal backends."""
+        return await self._send_request("terminal_backends")
+
+    async def terminal_run(
+        self,
+        command: str,
+        backend: str = "local",
+        workdir: str | None = None,
+        timeout: float = 300,
+    ) -> dict:
+        """Run a terminal command through the daemon."""
+        return await self._send_request(
+            "terminal_run",
+            {
+                "command": command,
+                "backend": backend,
+                "workdir": workdir,
+                "timeout": timeout,
+            },
+        )
+
+    async def commands_list(self) -> dict:
+        """List slash commands."""
+        return await self._send_request("commands_list")
+
+    async def command_parse(self, text: str) -> dict:
+        """Parse a slash command."""
+        return await self._send_request("command_parse", {"input": text})
+
     # ─── Channel Methods ──────────────────────────────────────────────────────
 
     async def channels_list(self) -> dict:
@@ -266,6 +321,23 @@ class AegisRPCClient:
     async def session_delete(self, session_id: str) -> dict:
         """Delete a session."""
         return await self._send_request("session_delete", {"session_id": session_id})
+
+    async def session_message_append(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        message_id: str | None = None,
+        tool_name: str | None = None,
+    ) -> dict:
+        """Append a non-streamed message to an existing session."""
+        return await self._send_request("session_message_append", {
+            "session_id": session_id,
+            "role": role,
+            "content": content,
+            "message_id": message_id,
+            "tool_name": tool_name,
+        })
 
     async def session_send(
         self,
@@ -335,6 +407,10 @@ class AegisRPCClient:
     async def goal_restart(self, goal_id: str) -> dict:
         """Restart a goal."""
         return await self._send_request("goal_restart", {"goal_id": goal_id})
+
+    async def goal_start(self, goal_id: str, reason: str = "api_requested") -> dict:
+        """Start a goal in the daemon background loop."""
+        return await self._send_request("goal_start", {"goal_id": goal_id, "reason": reason})
 
     # ─── Additional Convenience Methods ───────────────────────────────────────
 

@@ -1,6 +1,9 @@
-import { useState } from 'react';
+import { FormEvent, useMemo, useState } from 'react';
+import { CheckCircle2, Flag, PauseCircle, PlayCircle, RotateCcw, Target } from 'lucide-react';
 import { useGoals } from '@/hooks/useGoals';
+import { formatDateTime, formatRelativeTime } from '@/lib/format';
 import type { Goal } from '@/types';
+import { EmptyPanel, MetricTile, SectionHeader, StatusBadge } from './dashboard/StatusPrimitives';
 
 export function GoalPanel() {
   const { goals, isLoading, error, create, stop, restart, check, evaluate, fetchGoals } = useGoals();
@@ -8,11 +11,21 @@ export function GoalPanel() {
   const [title, setTitle] = useState('');
   const [goalText, setGoalText] = useState('');
   const [criteria, setCriteria] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const counts = useMemo(
+    () => ({
+      active: goals.filter((goal) => goal.status === 'active').length,
+      completed: goals.filter((goal) => goal.status === 'completed').length,
+      stopped: goals.filter((goal) => goal.status === 'stopped').length,
+    }),
+    [goals],
+  );
+
+  const handleCreate = async (event: FormEvent) => {
+    event.preventDefault();
     if (!title.trim() || !goalText.trim()) return;
-    
+
     const parsedCriteria = criteria
       .split('\n')
       .map((item) => item.trim())
@@ -25,113 +38,111 @@ export function GoalPanel() {
     setShowForm(false);
   };
 
+  const handleFilter = (status: string) => {
+    setStatusFilter(status);
+    fetchGoals(status || undefined);
+  };
+
   return (
-    <main className="flex-1 flex flex-col bg-[#0f0f0f] h-full overflow-hidden">
-      <header className="border-b border-[#2a2a2a] p-4 flex items-center justify-between bg-[#1a1a1a]">
-        <h2 className="text-gray-300 font-medium text-lg">Goals</h2>
-        <div className="flex gap-2">
-          <select
-            onChange={(e) => fetchGoals(e.target.value || undefined)}
-            className="bg-[#0f0f0f] border border-[#2a2a2a] text-gray-300 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:border-blue-500"
-          >
-            <option value="">All</option>
-            <option value="active">Active</option>
-            <option value="paused">Paused</option>
-            <option value="completed">Completed</option>
-            <option value="stopped">Stopped</option>
-          </select>
-          <button
-            onClick={() => setShowForm(true)}
-            className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm transition-colors"
-          >
-            + New Goal
-          </button>
-        </div>
-      </header>
-
-      <div className="flex-1 overflow-y-auto p-6">
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-3 text-red-400 text-sm mb-4">
-            {error}
+    <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-7">
+      <SectionHeader
+        title="目标模式"
+        description="创建可持久追踪的目标，查看进度，并让 daemon 的 GoalMaster 做检查和评估循环。"
+        action={
+          <div className="flex flex-wrap gap-3">
+            <select value={statusFilter} onChange={(event) => handleFilter(event.target.value)} className="input w-44">
+              <option value="">全部目标</option>
+              <option value="active">运行中</option>
+              <option value="paused">已暂停</option>
+              <option value="completed">已完成</option>
+              <option value="stopped">已停止</option>
+            </select>
+            <button type="button" onClick={() => setShowForm((current) => !current)} className="btn btn-primary">
+              <Flag size={16} />
+              新建目标
+            </button>
           </div>
-        )}
+        }
+      />
 
-        {showForm && (
-          <form onSubmit={handleCreate} className="bg-[#1a1a1a] border border-[#2a2a2a] rounded-xl p-4 mb-6">
-            <h3 className="text-gray-300 font-medium mb-4">Create New Goal</h3>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-gray-400 text-sm mb-1">Title</label>
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full bg-[#0f0f0f] border border-[#2a2a2a] rounded-lg px-3 py-2 text-gray-100 focus:outline-none focus:border-blue-500"
-                  placeholder="Goal title"
-                />
-              </div>
-              <div>
-                <label className="block text-gray-400 text-sm mb-1">Goal</label>
-                <textarea
-                  value={goalText}
-                  onChange={(e) => setGoalText(e.target.value)}
-                  rows={3}
-                  className="w-full bg-[#0f0f0f] border border-[#2a2a2a] rounded-lg px-3 py-2 text-gray-100 focus:outline-none focus:border-blue-500 resize-none"
-                  placeholder="What should be accomplished?"
-                />
-              </div>
-              <div>
-                <label className="block text-gray-400 text-sm mb-1">Criteria (optional)</label>
-                <textarea
-                  value={criteria}
-                  onChange={(e) => setCriteria(e.target.value)}
-                  rows={2}
-                  className="w-full bg-[#0f0f0f] border border-[#2a2a2a] rounded-lg px-3 py-2 text-gray-100 focus:outline-none focus:border-blue-500 resize-none"
-                  placeholder="How will success be measured?"
-                />
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  disabled={!title.trim() || !goalText.trim()}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg text-sm transition-colors"
-                >
-                  Create Goal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  className="px-4 py-2 bg-[#2a2a2a] hover:bg-[#3a3a3a] text-gray-300 rounded-lg text-sm transition-colors"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
-
-        {isLoading && goals.length === 0 ? (
-          <div className="text-center text-gray-500 py-8">Loading goals...</div>
-        ) : goals.length === 0 ? (
-          <div className="text-center text-gray-500 py-8">
-            <p>No goals yet</p>
-            <p className="text-sm mt-2">Create a goal to get started</p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {goals.map((goal) => (
-              <GoalCard
-                key={goal.id}
-                goal={goal}
-                onStop={() => stop(goal.id)}
-                onRestart={() => restart(goal.id)}
-                onCheck={() => check(goal.id)}
-                onEvaluate={() => evaluate(goal.id)}
-              />
-            ))}
-          </div>
-        )}
+      <div className="mb-5 grid gap-3 md:grid-cols-3">
+        <MetricTile label="运行中" value={counts.active} detail="正在推进的目标" tone="green" />
+        <MetricTile label="已完成" value={counts.completed} detail="已达成的目标" tone="blue" />
+        <MetricTile label="已停止" value={counts.stopped} detail="手动停止记录" tone="orange" />
       </div>
+
+      {error && (
+        <div className="mb-5 rounded-lg border border-[#efbdca] bg-[#f8e3e8] px-4 py-3 text-sm text-[var(--error)]">
+          {error}
+        </div>
+      )}
+
+      {showForm && (
+        <form onSubmit={handleCreate} className="surface mb-5 p-5">
+          <div className="mb-5">
+            <h3 className="text-lg font-semibold">创建目标</h3>
+            <p className="mt-1 text-sm text-[var(--body)]">成功标准尽量可验证，后续检查才能给出明确结果。</p>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            <label>
+              <span className="label">标题</span>
+              <input value={title} onChange={(event) => setTitle(event.target.value)} className="input mt-2" />
+            </label>
+            <label>
+              <span className="label">成功标准</span>
+              <textarea
+                value={criteria}
+                onChange={(event) => setCriteria(event.target.value)}
+                className="input mt-2 min-h-[110px] resize-none"
+                placeholder="每行一条标准"
+              />
+            </label>
+            <label className="md:col-span-2">
+              <span className="label">目标内容</span>
+              <textarea
+                value={goalText}
+                onChange={(event) => setGoalText(event.target.value)}
+                className="input mt-2 min-h-[120px] resize-none"
+              />
+            </label>
+          </div>
+          <div className="mt-5 flex gap-3">
+            <button type="submit" disabled={!title.trim() || !goalText.trim()} className="btn btn-primary">
+              创建
+            </button>
+            <button type="button" onClick={() => setShowForm(false)} className="btn btn-secondary">
+              取消
+            </button>
+          </div>
+        </form>
+      )}
+
+      {isLoading && goals.length === 0 ? (
+        <EmptyPanel title="正在加载目标" description="从 daemon 读取目标状态。" />
+      ) : goals.length === 0 ? (
+        <EmptyPanel
+          title="还没有目标"
+          description="为需要检查点、重启或评估的长任务创建目标。"
+          action={
+            <button type="button" onClick={() => setShowForm(true)} className="btn btn-primary">
+              新建目标
+            </button>
+          }
+        />
+      ) : (
+        <div className="grid gap-4">
+          {goals.map((goal) => (
+            <GoalCard
+              key={goal.id}
+              goal={goal}
+              onStop={() => stop(goal.id)}
+              onRestart={() => restart(goal.id)}
+              onCheck={() => check(goal.id)}
+              onEvaluate={() => evaluate(goal.id)}
+            />
+          ))}
+        </div>
+      )}
     </main>
   );
 }
@@ -145,100 +156,74 @@ interface GoalCardProps {
 }
 
 function GoalCard({ goal, onStop, onRestart, onCheck, onEvaluate }: GoalCardProps) {
-  const statusColors: Record<string, string> = {
-    active: 'bg-green-500/20 text-green-400',
-    paused: 'bg-yellow-500/20 text-yellow-400',
-    completed: 'bg-blue-500/20 text-blue-400',
-    failed: 'bg-red-500/20 text-red-400',
-    stopped: 'bg-gray-500/20 text-gray-400',
-  };
-
-  const formatTime = (timestamp: number) => {
-    return new Date(timestamp).toLocaleString();
-  };
-
   return (
-    <div className="bg-[#1a1a1a] border border-[#2a2a2a] rounded-xl p-4">
-      <div className="flex items-start justify-between mb-3">
-        <div className="flex-1">
-          <h3 className="text-gray-200 font-medium">{goal.title}</h3>
-          <p className="text-gray-400 text-sm mt-1">{goal.goal_text}</p>
-        </div>
-        <span className={`px-2 py-1 rounded-full text-xs ${statusColors[goal.status]}`}>
-          {goal.status}
-        </span>
-      </div>
-
-      {goal.criteria.length > 0 && (
-        <div className="mb-3">
-          <p className="text-xs text-gray-500 mb-1">Criteria:</p>
-          <ul className="text-sm text-gray-300 space-y-1">
-            {goal.criteria.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div className="flex items-center justify-between pt-3 border-t border-[#2a2a2a]">
-        <span className="text-xs text-gray-500">
-          Created {formatTime(goal.created_at)}
-        </span>
-        <div className="flex gap-2">
-          <button
-            onClick={onCheck}
-            className="px-3 py-1 bg-[#2a2a2a] text-gray-300 rounded-lg text-xs hover:bg-[#3a3a3a] transition-colors"
-          >
-            Check
-          </button>
-          <button
-            onClick={onEvaluate}
-            className="px-3 py-1 bg-blue-500/20 text-blue-300 rounded-lg text-xs hover:bg-blue-500/30 transition-colors"
-          >
-            Eval
-          </button>
-          {goal.status === 'active' && (
-            <button
-              onClick={onStop}
-              className="px-3 py-1 bg-red-500/20 text-red-400 rounded-lg text-xs hover:bg-red-500/30 transition-colors"
-            >
-              Stop
-            </button>
-          )}
-          {(goal.status === 'stopped' || goal.status === 'failed') && (
-            <button
-              onClick={onRestart}
-              className="px-3 py-1 bg-green-500/20 text-green-400 rounded-lg text-xs hover:bg-green-500/30 transition-colors"
-            >
-              Restart
-            </button>
-          )}
-        </div>
-      </div>
-
-      {goal.events && goal.events.length > 0 && (
-        <div className="mt-4 pt-4 border-t border-[#2a2a2a]">
-          <p className="text-xs text-gray-500 mb-2">Timeline</p>
-          <div className="space-y-2">
-            {goal.events.slice(-5).map((event) => (
-              <div key={event.id ?? `${event.event_type}-${event.created_at}`} className="flex gap-2 text-xs">
-                <span className="text-gray-500">{formatTime(event.created_at)}</span>
-                <span className={`px-1.5 py-0.5 rounded ${
-                  event.event_type === 'completed' ? 'bg-green-500/20 text-green-400' :
-                  event.event_type === 'failed' ? 'bg-red-500/20 text-red-400' :
-                  event.event_type === 'stopped' ? 'bg-gray-500/20 text-gray-400' :
-                  'bg-blue-500/20 text-blue-400'
-                }`}>
-                  {event.event_type}
-                </span>
-                <span className="text-gray-400">
-                  {event.details ? JSON.stringify(event.details) : ''}
-                </span>
+    <article className="surface overflow-hidden">
+      <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_260px]">
+        <div className="p-5">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
+              <div className="mb-2 flex items-center gap-2">
+                <Target size={16} className="text-[var(--primary)]" />
+                <span className="label">目标 {goal.id}</span>
               </div>
-            ))}
+              <h3 className="text-xl font-semibold leading-tight">{goal.title}</h3>
+              <p className="mt-3 max-w-3xl text-sm leading-6 text-[var(--body)]">{goal.goal_text}</p>
+            </div>
+            <StatusBadge status={goal.status} />
           </div>
+
+          {goal.criteria.length > 0 && (
+            <div className="mt-4 rounded-lg bg-[var(--canvas-soft)] p-4">
+              <div className="label mb-3">成功标准</div>
+              <ul className="space-y-2 text-sm text-[var(--body)]">
+                {goal.criteria.map((item) => (
+                  <li key={item} className="flex gap-2">
+                    <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-[var(--success)]" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
-      )}
-    </div>
+
+        <aside className="border-t border-[var(--hairline)] bg-[var(--canvas-soft)] p-5 lg:border-l lg:border-t-0">
+          <dl className="space-y-4 text-sm">
+            <div>
+              <dt className="label">创建时间</dt>
+              <dd className="mt-1 text-[var(--body)]">{formatDateTime(goal.created_at)}</dd>
+            </div>
+            <div>
+              <dt className="label">更新时间</dt>
+              <dd className="mt-1 text-[var(--body)]">{formatRelativeTime(goal.updated_at)}</dd>
+            </div>
+            <div>
+              <dt className="label">版本</dt>
+              <dd className="mono mt-1 text-xs text-[var(--body)]">{goal.current_version}</dd>
+            </div>
+          </dl>
+
+          <div className="mt-5 grid grid-cols-2 gap-2">
+            <button type="button" onClick={onCheck} className="btn btn-secondary px-3">
+              检查
+            </button>
+            <button type="button" onClick={onEvaluate} className="btn btn-secondary px-3">
+              评估
+            </button>
+            {goal.status === 'active' ? (
+              <button type="button" onClick={onStop} className="btn btn-secondary col-span-2 text-[var(--error)]">
+                <PauseCircle size={16} />
+                停止
+              </button>
+            ) : (
+              <button type="button" onClick={onRestart} className="btn btn-primary col-span-2">
+                {goal.status === 'stopped' || goal.status === 'failed' ? <RotateCcw size={16} /> : <PlayCircle size={16} />}
+                重启
+              </button>
+            )}
+          </div>
+        </aside>
+      </div>
+    </article>
   );
 }

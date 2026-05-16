@@ -56,6 +56,39 @@ async def goal_create(
         raise HTTPException(status_code=500, detail=e.message)
 
 
+@router.post("/agent", response_model=dict)
+async def goal_agent_create(
+    request: Request,
+    payload: GoalCreateRequest,
+):
+    """Create a goal and start the GoalMaster loop without blocking the HTTP request."""
+    client = get_rpc_client(request)
+    try:
+        created = await client.goal_create(
+            goal_text=payload.goal_text,
+            title=payload.title,
+            criteria=payload.criteria,
+        )
+        goal_id = created.get("goal_id") or created.get("id") or created.get("goal", {}).get("id")
+        if not goal_id:
+            raise HTTPException(status_code=500, detail="Daemon did not return a goal id")
+
+        starter = getattr(client, "goal_start", None)
+        if starter:
+            start_result = await starter(goal_id, reason="goal_agent_command")
+        else:
+            start_result = {"success": True, "goal_id": goal_id, "status": "created"}
+
+        return {
+            "ok": True,
+            "goal_id": goal_id,
+            "status": start_result.get("status", "started"),
+            "goal": created,
+        }
+    except AegisRPCError as e:
+        raise HTTPException(status_code=500, detail=e.message)
+
+
 @router.get("/{goal_id}", response_model=GoalDetailResponse)
 async def goal_get(
     request: Request,

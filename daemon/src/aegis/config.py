@@ -28,6 +28,9 @@ class ModelConfig:
     max_tokens: int = 8192
     temperature: float = 0.7
     timeout: float = 120.0
+    context_length: int = 128000
+    reasoning: str = "medium"
+    fallback_chain: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.default and self.model:
@@ -49,6 +52,9 @@ class ModelConfig:
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
             "timeout": self.timeout,
+            "context_length": self.context_length,
+            "reasoning": self.reasoning,
+            "fallback_chain": self.fallback_chain,
         }
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -64,6 +70,18 @@ class ModelConfig:
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
             "timeout": self.timeout,
+            "context_length": self.context_length,
+            "reasoning": self.reasoning,
+            "fallback_chain": [
+                {
+                    "provider": str(item.get("provider", "")),
+                    "model": str(item.get("model", "")),
+                    "base_url": str(item.get("base_url", "")),
+                    "api_mode": str(item.get("api_mode", "")),
+                }
+                for item in self.fallback_chain
+                if isinstance(item, dict)
+            ],
         }
 
     def resolved_api_key(self) -> str:
@@ -89,6 +107,9 @@ class ModelConfig:
             max_tokens=data.get("max_tokens", 8192),
             temperature=data.get("temperature", 0.7),
             timeout=data.get("timeout", 120.0),
+            context_length=data.get("context_length", 128000),
+            reasoning=data.get("reasoning", "medium"),
+            fallback_chain=data.get("fallback_chain") if isinstance(data.get("fallback_chain"), list) else [],
         )
 
 

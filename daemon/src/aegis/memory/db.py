@@ -725,6 +725,28 @@ class Database:
             raise ValueError(f"Checkpoint {checkpoint_id} not found")
         return json.loads(row[0])
 
+    async def goal_checkpoints_list(self, goal_id: str, limit: int = 10) -> list[GoalCheckpoint]:
+        """List recent checkpoints for a goal, newest first."""
+        cursor = await self.conn.execute(
+            """SELECT * FROM goal_checkpoints
+               WHERE goal_id = ?
+               ORDER BY created_at DESC, id DESC
+               LIMIT ?""",
+            (goal_id, limit),
+        )
+        rows = await cursor.fetchall()
+        return [
+            GoalCheckpoint(
+                id=row[0],
+                goal_id=row[1],
+                version=row[2],
+                checkpoint_name=row[3],
+                state_json=json.loads(row[4]) if row[4] else {},
+                created_at=row[5],
+            )
+            for row in rows
+        ]
+
     async def goal_event_log(
         self, goal_id: str, event_type: str, details: dict | None = None,
     ) -> None:

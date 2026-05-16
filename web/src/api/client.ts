@@ -10,6 +10,20 @@ function headers() {
   };
 }
 
+async function request(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 4_000): Promise<Response> {
+  if (init.signal) {
+    return fetch(input, init);
+  }
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 async function readJson<T>(res: Response, message: string): Promise<T> {
   if (!res.ok) throw new Error(`${message}: ${res.status}`);
   return res.json() as Promise<T>;
@@ -28,6 +42,7 @@ export interface ProviderInfo {
   api_key_env: string;
   api_mode: ApiMode | string;
   auth_type: string;
+  context_length?: number | null;
 }
 
 export interface ModelConfig {
@@ -41,6 +56,14 @@ export interface ModelConfig {
   max_tokens: number;
   temperature: number;
   timeout: number;
+  context_length?: number | null;
+  reasoning?: string | null;
+  fallback_chain?: Array<{
+    provider?: string;
+    model?: string;
+    base_url?: string;
+    api_mode?: string;
+  }>;
 }
 
 export interface ModelInfo {
@@ -60,6 +83,7 @@ export interface ModelsResponse {
   current?: ModelConfig | null;
   providers: Record<string, ProviderInfo>;
   models: ModelInfo[];
+  aliases?: Record<string, { provider: string; model: string }>;
 }
 
 export interface ModelUpdatePayload {
@@ -73,6 +97,9 @@ export interface ModelUpdatePayload {
   max_tokens?: number;
   temperature?: number;
   timeout?: number;
+  context_length?: number;
+  reasoning?: string;
+  fallback_chain?: Array<Record<string, unknown>>;
 }
 
 export interface ModelUpdateResponse {
@@ -91,21 +118,21 @@ export interface ModelTestResult {
 }
 
 export async function getConfig(): Promise<ConfigResponse> {
-  const res = await fetch(`${BASE}/config`, {
+  const res = await request(`${BASE}/config`, {
     headers: headers(),
   });
   return readJson<ConfigResponse>(res, 'Failed to load config');
 }
 
 export async function listModels(): Promise<ModelsResponse> {
-  const res = await fetch(`${BASE}/models`, {
+  const res = await request(`${BASE}/models`, {
     headers: headers(),
   });
   return readJson<ModelsResponse>(res, 'Failed to list models');
 }
 
 export async function updateModel(params: ModelUpdatePayload): Promise<ModelUpdateResponse> {
-  const res = await fetch(`${BASE}/model`, {
+  const res = await request(`${BASE}/model`, {
     method: 'PATCH',
     headers: headers(),
     body: JSON.stringify(params),
@@ -114,12 +141,127 @@ export async function updateModel(params: ModelUpdatePayload): Promise<ModelUpda
 }
 
 export async function testModel(params?: ModelUpdatePayload): Promise<ModelTestResult> {
-  const res = await fetch(`${BASE}/model/test`, {
+  const res = await request(`${BASE}/model/test`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify(params || {}),
-  });
+  }, 30_000);
   return readJson<ModelTestResult>(res, 'Failed to test model');
+}
+
+export async function listModelAliases(): Promise<{ aliases: Record<string, { provider: string; model: string }> }> {
+  const res = await request(`${BASE}/model/aliases`, {
+    headers: headers(),
+  });
+  return readJson(res, 'Failed to list model aliases');
+}
+
+export async function switchModel(params: { model: string; provider?: string }): Promise<ModelUpdateResponse> {
+  const res = await request(`${BASE}/model/switch`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(params),
+  });
+  return readJson<ModelUpdateResponse>(res, 'Failed to switch model');
+}
+
+// ============================================================================
+// Tools / Terminal / Commands API
+// ============================================================================
+
+export interface ToolInfo {
+  name: string;
+  description?: string | null;
+  parameters?: Record<string, unknown>;
+  risk_level?: string | null;
+}
+
+export interface ToolsetInfo {
+  id: string;
+  tools: string[];
+  available: boolean;
+  requirements: string[];
+}
+
+export interface ToolsResponse {
+  tools: ToolInfo[];
+  toolsets: Record<string, ToolsetInfo>;
+}
+
+export interface TerminalBackendInfo {
+  id: string;
+  name: string;
+  available: boolean;
+  status: string;
+  description: string;
+}
+
+export interface TerminalBackendsResponse {
+  backends: Record<string, TerminalBackendInfo>;
+  default_workdir: string;
+}
+
+export interface TerminalRunResult {
+  ok: boolean;
+  backend: string;
+  status: string;
+  command?: string;
+  workdir?: string;
+  stdout: string;
+  stderr: string;
+  returncode: number;
+}
+
+export interface SlashCommandInfo {
+  name: string;
+  summary: string;
+  usage: string;
+  target: string;
+  aliases: string[];
+}
+
+export async function listTools(): Promise<ToolsResponse> {
+  const res = await request(`${BASE}/tools`, {
+    headers: headers(),
+  });
+  return readJson<ToolsResponse>(res, 'Failed to list tools');
+}
+
+export async function callTool(toolName: string, argumentsPayload: Record<string, unknown>) {
+  const res = await request(`${BASE}/tools/${encodeURIComponent(toolName)}/call`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ arguments: argumentsPayload }),
+  }, 120_000);
+  return readJson<Record<string, unknown>>(res, 'Failed to call tool');
+}
+
+export async function listTerminalBackends(): Promise<TerminalBackendsResponse> {
+  const res = await request(`${BASE}/terminal/backends`, {
+    headers: headers(),
+  });
+  return readJson<TerminalBackendsResponse>(res, 'Failed to list terminal backends');
+}
+
+export async function runTerminal(params: {
+  command: string;
+  backend?: string;
+  workdir?: string;
+  timeout?: number;
+}): Promise<TerminalRunResult> {
+  const res = await request(`${BASE}/terminal/run`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(params),
+  }, 120_000);
+  return readJson<TerminalRunResult>(res, 'Failed to run terminal command');
+}
+
+export async function listCommands(): Promise<{ commands: SlashCommandInfo[] }> {
+  const res = await request(`${BASE}/commands`, {
+    headers: headers(),
+  });
+  return readJson(res, 'Failed to list commands');
 }
 
 // ============================================================================
@@ -212,14 +354,14 @@ export interface ChannelTestResult {
 }
 
 export async function listChannels(): Promise<ChannelsResponse> {
-  const res = await fetch(`${BASE}/channels`, {
+  const res = await request(`${BASE}/channels`, {
     headers: headers(),
   });
   return readJson<ChannelsResponse>(res, 'Failed to list channels');
 }
 
 export async function updateChannel(channelId: string, params: ChannelUpdatePayload) {
-  const res = await fetch(`${BASE}/channels/${encodeURIComponent(channelId)}`, {
+  const res = await request(`${BASE}/channels/${encodeURIComponent(channelId)}`, {
     method: 'PATCH',
     headers: headers(),
     body: JSON.stringify(params),
@@ -228,7 +370,7 @@ export async function updateChannel(channelId: string, params: ChannelUpdatePayl
 }
 
 export async function testChannel(channelId: string): Promise<ChannelTestResult> {
-  const res = await fetch(`${BASE}/channels/${encodeURIComponent(channelId)}/test`, {
+  const res = await request(`${BASE}/channels/${encodeURIComponent(channelId)}/test`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify({}),
@@ -237,7 +379,7 @@ export async function testChannel(channelId: string): Promise<ChannelTestResult>
 }
 
 export async function createPairing(channelId: string, params: { user_id: string; user_name?: string }) {
-  const res = await fetch(`${BASE}/channels/${encodeURIComponent(channelId)}/pairing`, {
+  const res = await request(`${BASE}/channels/${encodeURIComponent(channelId)}/pairing`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify(params),
@@ -246,7 +388,7 @@ export async function createPairing(channelId: string, params: { user_id: string
 }
 
 export async function approvePairing(params: { platform: string; code: string }) {
-  const res = await fetch(`${BASE}/pairing/approve`, {
+  const res = await request(`${BASE}/pairing/approve`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify(params),
@@ -256,7 +398,7 @@ export async function approvePairing(params: { platform: string; code: string })
 
 export async function listPairing(platform?: string) {
   const query = platform ? `?platform=${encodeURIComponent(platform)}` : '';
-  const res = await fetch(`${BASE}/pairing${query}`, {
+  const res = await request(`${BASE}/pairing${query}`, {
     headers: headers(),
   });
   return readJson<{ pending: PairingPending[]; approved: PairingApproved[] }>(res, 'Failed to list pairing');
@@ -275,7 +417,7 @@ export interface CreateSessionParams {
 }
 
 export async function createSession(params: CreateSessionParams) {
-  const res = await fetch(`${BASE}/sessions/`, {
+  const res = await request(`${BASE}/sessions/`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify(params),
@@ -285,7 +427,7 @@ export async function createSession(params: CreateSessionParams) {
 }
 
 export async function listSessions(limit = 50, offset = 0) {
-  const res = await fetch(`${BASE}/sessions/?limit=${limit}&offset=${offset}`, {
+  const res = await request(`${BASE}/sessions/?limit=${limit}&offset=${offset}`, {
     headers: headers(),
   });
   if (!res.ok) throw new Error(`Failed to list sessions: ${res.status}`);
@@ -293,7 +435,7 @@ export async function listSessions(limit = 50, offset = 0) {
 }
 
 export async function getSession(sessionId: string) {
-  const res = await fetch(`${BASE}/sessions/${sessionId}`, {
+  const res = await request(`${BASE}/sessions/${sessionId}`, {
     headers: headers(),
   });
   if (!res.ok) throw new Error(`Failed to get session: ${res.status}`);
@@ -301,12 +443,32 @@ export async function getSession(sessionId: string) {
 }
 
 export async function deleteSession(sessionId: string) {
-  const res = await fetch(`${BASE}/sessions/${sessionId}`, {
+  const res = await request(`${BASE}/sessions/${sessionId}`, {
     method: 'DELETE',
     headers: headers(),
   });
   if (!res.ok) throw new Error(`Failed to delete session: ${res.status}`);
   return res.json();
+}
+
+export async function appendLocalMessage(
+  sessionId: string,
+  params: {
+    role: 'user' | 'assistant' | 'tool';
+    content: string;
+    message_id?: string;
+    tool_name?: string | null;
+  },
+) {
+  const res = await request(`${BASE}/sessions/${sessionId}/messages/local`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(params),
+  });
+  return readJson<{ message: { id: string; role: string; content: string; created_at: number } }>(
+    res,
+    'Failed to persist local message',
+  );
 }
 
 // ============================================================================
@@ -336,14 +498,16 @@ export interface SSEEvent {
 
 export function createMessageStream(
   sessionId: string,
-  params: SendMessageParams
+  params: SendMessageParams,
+  signal?: AbortSignal
 ): AsyncGenerator<SSEEvent, void, unknown> {
   return (async function* () {
-    const res = await fetch(`${BASE}/sessions/${sessionId}/messages`, {
+    const res = await request(`${BASE}/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: headers(),
       body: JSON.stringify(params),
-    });
+      signal,
+    }, 120_000);
 
     if (!res.ok) {
       throw new Error(`Failed to send message: ${res.status}`);
@@ -412,6 +576,53 @@ export function createMessageStream(
 }
 
 // ============================================================================
+// Memory API
+// ============================================================================
+
+export interface MemoryEntry {
+  key: string;
+  value: string;
+  source?: string;
+  tags?: string[] | null;
+  updated_at: number;
+}
+
+export async function listMemory(limit = 100, category?: string) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (category) query.set('category', category);
+  const res = await request(`${BASE}/memory/?${query.toString()}`, {
+    headers: headers(),
+  });
+  return readJson<{ memory: MemoryEntry[] }>(res, 'Failed to list memory');
+}
+
+export async function queryMemory(query: string) {
+  const res = await request(`${BASE}/memory/query`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ query }),
+  });
+  return readJson<{ results: MemoryEntry[] }>(res, 'Failed to query memory');
+}
+
+export async function writeMemory(key: string, value: string, source = 'user') {
+  const res = await request(`${BASE}/memory/`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({ key, value, source }),
+  });
+  return readJson<{ ok: boolean }>(res, 'Failed to write memory');
+}
+
+export async function deleteMemory(memoryId: string) {
+  const res = await request(`${BASE}/memory/${encodeURIComponent(memoryId)}`, {
+    method: 'DELETE',
+    headers: headers(),
+  });
+  return readJson<{ ok: boolean; memory_id: string }>(res, 'Failed to delete memory');
+}
+
+// ============================================================================
 // Goals API
 // ============================================================================
 
@@ -421,8 +632,15 @@ export interface CreateGoalParams {
   criteria?: string[];
 }
 
+export interface GoalAgentResponse {
+  ok: boolean;
+  goal_id: string;
+  status: string;
+  goal?: unknown;
+}
+
 export async function createGoal(params: CreateGoalParams) {
-  const res = await fetch(`${BASE}/goals/`, {
+  const res = await request(`${BASE}/goals/`, {
     method: 'POST',
     headers: headers(),
     body: JSON.stringify(params),
@@ -431,9 +649,18 @@ export async function createGoal(params: CreateGoalParams) {
   return res.json();
 }
 
+export async function startGoalAgent(params: CreateGoalParams): Promise<GoalAgentResponse> {
+  const res = await request(`${BASE}/goals/agent`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify(params),
+  }, 30_000);
+  return readJson<GoalAgentResponse>(res, 'Failed to start goal agent');
+}
+
 export async function listGoals(status?: string) {
   const url = status ? `${BASE}/goals/?status=${status}` : `${BASE}/goals/`;
-  const res = await fetch(url, {
+  const res = await request(url, {
     headers: headers(),
   });
   if (!res.ok) throw new Error(`Failed to list goals: ${res.status}`);
@@ -441,7 +668,7 @@ export async function listGoals(status?: string) {
 }
 
 export async function getGoal(goalId: string) {
-  const res = await fetch(`${BASE}/goals/${goalId}`, {
+  const res = await request(`${BASE}/goals/${goalId}`, {
     headers: headers(),
   });
   if (!res.ok) throw new Error(`Failed to get goal: ${res.status}`);
@@ -449,7 +676,7 @@ export async function getGoal(goalId: string) {
 }
 
 export async function stopGoal(goalId: string) {
-  const res = await fetch(`${BASE}/goals/${goalId}/stop`, {
+  const res = await request(`${BASE}/goals/${goalId}/stop`, {
     method: 'POST',
     headers: headers(),
   });
@@ -458,7 +685,7 @@ export async function stopGoal(goalId: string) {
 }
 
 export async function restartGoal(goalId: string) {
-  const res = await fetch(`${BASE}/goals/${goalId}/restart`, {
+  const res = await request(`${BASE}/goals/${goalId}/restart`, {
     method: 'POST',
     headers: headers(),
   });
@@ -467,7 +694,7 @@ export async function restartGoal(goalId: string) {
 }
 
 export async function checkGoal(goalId: string) {
-  const res = await fetch(`${BASE}/goals/${goalId}/check`, {
+  const res = await request(`${BASE}/goals/${goalId}/check`, {
     method: 'POST',
     headers: headers(),
   });
@@ -476,7 +703,7 @@ export async function checkGoal(goalId: string) {
 }
 
 export async function evalGoal(goalId: string) {
-  const res = await fetch(`${BASE}/goals/${goalId}/eval`, {
+  const res = await request(`${BASE}/goals/${goalId}/eval`, {
     method: 'POST',
     headers: headers(),
   });
@@ -496,7 +723,7 @@ export interface Skill {
 }
 
 export async function listSkills() {
-  const res = await fetch(`${BASE}/skills/`, {
+  const res = await request(`${BASE}/skills/`, {
     headers: headers(),
   });
   if (!res.ok) throw new Error(`Failed to list skills: ${res.status}`);
@@ -504,12 +731,69 @@ export async function listSkills() {
 }
 
 export async function loadSkill(skillId: string) {
-  const res = await fetch(`${BASE}/skills/${skillId}/load`, {
+  const res = await request(`${BASE}/skills/${skillId}/load`, {
     method: 'POST',
     headers: headers(),
   });
   if (!res.ok) throw new Error(`Failed to load skill: ${res.status}`);
   return res.json();
+}
+
+// ============================================================================
+// Runtime / Safety API
+// ============================================================================
+
+export interface HeartbeatStatusResponse {
+  status: string;
+  checked_at?: number;
+}
+
+export async function heartbeatStatus() {
+  const res = await request(`${BASE}/heartbeat/status`, {
+    headers: headers(),
+  });
+  return readJson<HeartbeatStatusResponse>(res, 'Failed to load heartbeat status');
+}
+
+export async function triggerHeartbeat() {
+  const res = await request(`${BASE}/heartbeat/trigger`, {
+    method: 'POST',
+    headers: headers(),
+    body: JSON.stringify({}),
+  });
+  return readJson<{ ok: boolean }>(res, 'Failed to trigger heartbeat');
+}
+
+export interface AuditSummaryResponse {
+  period_days: number;
+  green: number;
+  yellow: number;
+  red: number;
+}
+
+export interface AuditEvent {
+  id: number;
+  timestamp: number;
+  level: string;
+  command?: string | null;
+  action?: string | null;
+  result?: string | null;
+}
+
+export async function auditSummary(days = 7) {
+  const res = await request(`${BASE}/audit/summary?days=${days}`, {
+    headers: headers(),
+  });
+  return readJson<AuditSummaryResponse>(res, 'Failed to load audit summary');
+}
+
+export async function auditRecent(limit = 20, level?: string) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (level) query.set('level', level);
+  const res = await request(`${BASE}/audit/?${query.toString()}`, {
+    headers: headers(),
+  });
+  return readJson<{ events: AuditEvent[] }>(res, 'Failed to load audit events');
 }
 
 // ============================================================================
@@ -525,7 +809,7 @@ export interface HealthResponse {
 
 export async function healthCheck(): Promise<HealthResponse> {
   try {
-    const res = await fetch(`${BASE}/health`);
+    const res = await request(`${BASE}/health`, {}, 2_000);
     if (!res.ok) return { status: 'offline' };
     return res.json();
   } catch {

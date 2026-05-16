@@ -157,6 +157,30 @@ class DaemonContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detailed["session"]["title"], "First")
         self.assertEqual(detailed["messages"][0]["id"], "m1")
 
+    async def test_session_message_append_persists_local_ui_messages(self) -> None:
+        await self.server._rpc_session_create(
+            {
+                "session_id": "s-local",
+                "title": "Local command",
+                "channel": "web",
+                "user_id": "web_user",
+                "model": "default",
+            }
+        )
+
+        result = await self.server._rpc_session_message_append(
+            {
+                "session_id": "s-local",
+                "message_id": "m-local",
+                "role": "assistant",
+                "content": "已启动目标 Agent：**G-001**",
+            }
+        )
+        detailed = await self.server._rpc_session_get({"session_id": "s-local"})
+
+        self.assertEqual(result["message"]["id"], "m-local")
+        self.assertEqual(detailed["messages"][0]["content"], "已启动目标 Agent：**G-001**")
+
     async def test_chat_auto_creates_session_with_compatible_shape(self) -> None:
         result = await self.server._rpc_chat(
             {
@@ -277,6 +301,85 @@ class DaemonContractTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_goal_master_agent_completion_requires_marker(self) -> None:
+        criterion = "agent-complete: 目标 Agent 明确输出 GOAL_COMPLETED: true"
+        goal = await self.db.goal_create(
+            goal_id="G-agent",
+            title="Agent completion",
+            goal_text="Do something until done",
+            criteria=[criterion],
+        )
+        master = GoalMaster(self.db, self.server.config, self.server.agent)
+
+        pending = await master._evaluate_criteria(goal)
+
+        self.assertEqual(
+            pending,
+            {
+                "all_met": False,
+                "criteria_results": {criterion: "pending"},
+            },
+        )
+
+        await self.db.goal_checkpoint_save(
+            goal_id="G-agent",
+            version="v0001",
+            checkpoint_name="cp-done",
+            state={"response": "已完成\nGOAL_COMPLETED: true", "goal_completed": True},
+        )
+
+        completed = await master._evaluate_criteria(goal)
+
+        self.assertEqual(
+            completed,
+            {
+                "all_met": True,
+                "criteria_results": {criterion: "pass"},
+            },
+        )
+
+    async def test_goal_master_test_and_build_criteria_use_configured_workspace(self) -> None:
+        workspace = Path(self.tmp.name) / "workspace"
+        goal_dir = workspace / "goals" / "G-build"
+        (goal_dir / "tests_v0001").mkdir(parents=True)
+        (goal_dir / "code_v0001").mkdir(parents=True)
+        goal = await self.db.goal_create(
+            goal_id="G-build",
+            title="Build",
+            goal_text="Verify commands",
+            criteria=["test: sh pass.sh", "build: sh build.sh"],
+        )
+        (goal_dir / "tests_v0001" / "pass.sh").write_text("exit 0\n")
+        (goal_dir / "code_v0001" / "build.sh").write_text("exit 0\n")
+        master = GoalMaster(self.db, AegisConfig(workspace_dir=workspace), self.server.agent)
+
+        result = await master._evaluate_criteria(goal)
+
+        self.assertEqual(result["all_met"], True)
+        self.assertEqual(result["criteria_results"]["test: sh pass.sh"], "pass")
+        self.assertEqual(result["criteria_results"]["build: sh build.sh"], "pass")
+
+    async def test_goal_master_start_goal_preserves_immediate_stop_signal(self) -> None:
+        await self.db.goal_create(
+            goal_id="G-stop-race",
+            title="Stop race",
+            goal_text="Do not run",
+            criteria=["agent-complete: done"],
+        )
+        master = GoalMaster(self.db, self.server.config, self.server.agent)
+
+        async def fake_run(goal_id: str):
+            await master._stop_events[goal_id].wait()
+            return {"success": False, "goal_id": goal_id, "status": "stopped"}
+
+        master.run_goal = fake_run
+        result = await master.start_goal("G-stop-race")
+        stop_result = await master.stop_goal("G-stop-race")
+
+        self.assertEqual(result["status"], "started")
+        self.assertEqual(stop_result["status"], "stopping")
+        await master._running_goals["G-stop-race"]
+
     async def test_agent_llm_error_logging_does_not_mask_response_error(self) -> None:
         agent = AegisAgent(self.db)
 
@@ -296,6 +399,95 @@ class DaemonContractTests(unittest.IsolatedAsyncioTestCase):
         ]
 
         self.assertEqual(chunks, ["Error: LLM API returned 401"])
+
+    async def test_agent_context_tools_take_precedence_over_global_stub_registry(self) -> None:
+        agent = AegisAgent(self.db)
+
+        saved = await agent._execute_tool("memory_save", {"content": "Aegis remembers tools", "target": "agent.tools"})
+        searched = await agent._execute_tool("memory_search", {"query": "tools"})
+        todos = await agent._execute_tool(
+            "todo_write",
+            {"todos": [{"id": "1", "content": "Verify tool context", "done": False}]},
+        )
+        await self.db.create_session("s-agent", "web", "web_user", "default")
+        await self.db.add_message("msg-search", "s-agent", "user", "needle from old session")
+        session_hit = await agent._execute_tool("session_search", {"query": "needle"})
+        created_skill = await agent._execute_tool(
+            "skill_manage",
+            {
+                "action": "create",
+                "skill_id": "writer",
+                "name": "Writer",
+                "description": "Draft docs",
+                "content": "# Writer\nDraft concise docs.",
+            },
+        )
+        viewed_skill = await agent._execute_tool("skill_view", {"skill_id": "writer"})
+
+        self.assertIn("Saved to memory", saved)
+        self.assertIn("agent.tools", searched)
+        self.assertIn("Updated todo list", todos)
+        self.assertIn("needle from old session", session_hit)
+        self.assertIn("Skill create", created_skill)
+        self.assertIn("Draft concise docs", viewed_skill)
+
+    async def test_agent_llm_request_wraps_tools_as_openai_functions(self) -> None:
+        captured: dict[str, Any] = {}
+
+        class EmptyContent:
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        class FakeResponse:
+            status = 200
+            content = EmptyContent()
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return None
+
+            async def text(self) -> str:
+                return ""
+
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                return None
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return None
+
+            def post(self, url, headers, json):
+                captured["payload"] = json
+                return FakeResponse()
+
+        import aegis.runtime.agent as agent_module
+
+        original_session = agent_module.aiohttp.ClientSession
+        agent_module.aiohttp.ClientSession = FakeSession
+        try:
+            agent = AegisAgent(self.db)
+            chunks = [
+                chunk
+                async for chunk in agent._call_llm_stream(
+                    "MiniMax-M2.7-highspeed",
+                    [{"role": "user", "content": "hello"}],
+                )
+            ]
+        finally:
+            agent_module.aiohttp.ClientSession = original_session
+
+        self.assertEqual(chunks, [])
+        self.assertEqual(captured["payload"]["tools"][0]["type"], "function")
+        self.assertEqual(captured["payload"]["tools"][0]["function"]["name"], "terminal")
+        self.assertIn("parameters", captured["payload"]["tools"][0]["function"])
 
     async def test_aegis_config_round_trips_model_center_fields(self) -> None:
         config = AegisConfig(
@@ -397,6 +589,26 @@ class DaemonContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["current"]["default"], "MiniMax-M2.7-highspeed")
         self.assertTrue(any(m["id"] == "MiniMax-M2.7-highspeed" for m in result["models"]))
         self.assertTrue(any(m["provider"] == "openrouter" for m in result["models"]))
+        self.assertIn("minimax", result["aliases"])
+
+    async def test_model_alias_switch_tools_terminal_and_commands_rpc_methods(self) -> None:
+        switched = await self.server._rpc_model_switch({"model": "gpt"})
+        aliases = await self.server._rpc_model_aliases_list({})
+        tools = await self.server._rpc_tools_list({})
+        terminal_backends = await self.server._rpc_terminal_backends({})
+        terminal_result = await self.server._rpc_terminal_run(
+            {"command": "printf rpc", "backend": "local", "workdir": self.tmp.name}
+        )
+        parsed = await self.server._rpc_command_parse({"input": "/goal agent 写 README"})
+
+        self.assertEqual(switched["model"]["default"], "gpt")
+        self.assertIn("gpt", aliases["aliases"])
+        self.assertGreaterEqual(len(tools["tools"]), 70)
+        self.assertIn("terminal", tools["toolsets"])
+        self.assertEqual(terminal_backends["backends"]["local"]["status"], "ready")
+        self.assertEqual(terminal_result["stdout"], "rpc")
+        self.assertEqual(parsed["command"], "goal agent")
+        self.assertEqual(parsed["args"]["goal_text"], "写 README")
 
     async def test_model_test_uses_config_or_override_without_exposing_secret(self) -> None:
         async def fake_tester(model_config):

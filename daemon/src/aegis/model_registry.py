@@ -20,6 +20,7 @@ class ProviderInfo:
     api_key_env: str
     api_mode: str = "chat_completions"
     auth_type: str = "api_key"
+    context_length: int = 128000
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -29,6 +30,7 @@ class ProviderInfo:
             "api_key_env": self.api_key_env,
             "api_mode": self.api_mode,
             "auth_type": self.auth_type,
+            "context_length": self.context_length,
         }
 
 
@@ -57,6 +59,7 @@ PROVIDERS: dict[str, ProviderInfo] = {
         base_url="https://api.openai.com/v1",
         api_key_env="OPENAI_API_KEY",
         api_mode="codex_responses",
+        context_length=400000,
     ),
     "anthropic": ProviderInfo(
         id="anthropic",
@@ -64,6 +67,14 @@ PROVIDERS: dict[str, ProviderInfo] = {
         base_url="https://api.anthropic.com",
         api_key_env="ANTHROPIC_API_KEY",
         api_mode="anthropic_messages",
+        context_length=200000,
+    ),
+    "ollama": ProviderInfo(
+        id="ollama",
+        name="Ollama / Local OpenAI-Compatible",
+        base_url="http://127.0.0.1:11434/v1",
+        api_key_env="OLLAMA_API_KEY",
+        auth_type="optional",
     ),
     "custom": ProviderInfo(
         id="custom",
@@ -71,6 +82,18 @@ PROVIDERS: dict[str, ProviderInfo] = {
         base_url="http://127.0.0.1:1234/v1",
         api_key_env="CUSTOM_API_KEY",
     ),
+}
+
+
+MODEL_ALIASES: dict[str, dict[str, str]] = {
+    "minimax": {"provider": "minimax-cn", "model": "MiniMax-M2.7-highspeed"},
+    "gpt": {"provider": "openai", "model": "gpt-5.4-mini"},
+    "codex": {"provider": "openai", "model": "codex-mini-latest"},
+    "claude": {"provider": "anthropic", "model": "claude-sonnet-4-6"},
+    "gemini": {"provider": "openrouter", "model": "google/gemini-2.5-pro"},
+    "kimi": {"provider": "openrouter", "model": "moonshotai/kimi-k2.6"},
+    "glm": {"provider": "openrouter", "model": "z-ai/glm-4.6"},
+    "qwen": {"provider": "openrouter", "model": "qwen/qwen3-max"},
 }
 
 
@@ -82,7 +105,11 @@ CURATED_MODELS: list[dict[str, str]] = [
     {"id": "anthropic/claude-sonnet-4.6", "name": "Claude Sonnet 4.6", "provider": "openrouter"},
     {"id": "openai/gpt-5.4-mini", "name": "GPT 5.4 Mini", "provider": "openrouter"},
     {"id": "gpt-5.4-mini", "name": "GPT 5.4 Mini", "provider": "openai"},
+    {"id": "codex-mini-latest", "name": "Codex Mini Latest", "provider": "openai"},
     {"id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6", "provider": "anthropic"},
+    {"id": "google/gemini-2.5-pro", "name": "Gemini 2.5 Pro", "provider": "openrouter"},
+    {"id": "z-ai/glm-4.6", "name": "GLM 4.6", "provider": "openrouter"},
+    {"id": "qwen/qwen3-max", "name": "Qwen3 Max", "provider": "openrouter"},
 ]
 
 
@@ -96,3 +123,7 @@ def provider_dict() -> dict[str, dict[str, Any]]:
 
 def curated_models() -> list[dict[str, str]]:
     return list(CURATED_MODELS)
+
+
+def model_aliases() -> dict[str, dict[str, str]]:
+    return {name: dict(value) for name, value in MODEL_ALIASES.items()}

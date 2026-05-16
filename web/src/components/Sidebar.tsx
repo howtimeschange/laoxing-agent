@@ -17,9 +17,9 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
     setIsLoading(true);
     try {
       const data = await listSessions();
-      setSessions(data.sessions || []);
+      setSessions((data.sessions || []).filter((session: Session) => session.channel !== 'goal_agent'));
     } catch (err) {
-      console.error('Failed to load sessions:', err);
+      console.error('加载会话失败:', err);
     } finally {
       setIsLoading(false);
     }
@@ -31,7 +31,7 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
 
   const handleDelete = async (e: React.MouseEvent, sessionId: string) => {
     e.stopPropagation();
-    if (!confirm('Delete this session?')) return;
+    if (!confirm('删除这个会话？')) return;
     try {
       await deleteSession(sessionId);
       setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
@@ -39,12 +39,12 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
         onSelectSession('');
       }
     } catch (err) {
-      console.error('Failed to delete session:', err);
+      console.error('删除会话失败:', err);
     }
   };
 
   const filteredSessions = sessions.filter((s) =>
-    (s.title || 'New conversation').toLowerCase().includes(search.toLowerCase())
+    (s.title || '新对话').toLowerCase().includes(search.toLowerCase())
   );
 
   const formatTime = (timestamp: number) => {
@@ -52,30 +52,30 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
     const now = new Date();
     const diff = now.getTime() - date.getTime();
     
-    if (diff < 60000) return 'Just now';
-    if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
-    if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
-    return date.toLocaleDateString();
+    if (diff < 60000) return '刚刚';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)} 分钟前`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)} 小时前`;
+    return date.toLocaleDateString('zh-CN');
   };
 
   return (
     <aside className="w-64 bg-[#1a1a1a] border-r border-[#2a2a2a] flex flex-col h-full">
       <div className="p-4 border-b border-[#2a2a2a]">
         <h1 className="text-lg font-bold text-blue-400">Aegis</h1>
-        <p className="text-xs text-gray-500 mt-1">Personal AI Agent</p>
+        <p className="text-xs text-gray-500 mt-1">个人 AI Agent</p>
       </div>
 
       <button
         onClick={onNewSession}
         className="m-3 px-3 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium transition-colors text-white"
       >
-        New Chat
+        新建对话
       </button>
 
       <div className="px-3 mb-2">
         <input
           type="text"
-          placeholder="Search sessions..."
+          placeholder="搜索会话..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           className="w-full px-3 py-2 bg-[#0f0f0f] border border-[#2a2a2a] rounded-lg text-sm text-gray-300 placeholder-gray-500 focus:outline-none focus:border-blue-500"
@@ -84,9 +84,9 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
 
       <div className="flex-1 overflow-y-auto">
         {isLoading && sessions.length === 0 ? (
-          <div className="p-4 text-center text-gray-500 text-sm">Loading...</div>
+          <div className="p-4 text-center text-gray-500 text-sm">加载中...</div>
         ) : filteredSessions.length === 0 ? (
-          <div className="p-4 text-center text-gray-500 text-sm">No sessions</div>
+          <div className="p-4 text-center text-gray-500 text-sm">没有会话</div>
         ) : (
           filteredSessions.map((s) => (
             <div
@@ -103,7 +103,7 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
                   <p className={`text-sm truncate ${
                     s.session_id === activeSessionId ? 'text-blue-400' : 'text-gray-300'
                   }`}>
-                    {s.title || 'New conversation'}
+                    {s.title || '新对话'}
                   </p>
                   <p className="text-xs text-gray-500 mt-1">
                     {formatTime(s.updated_at)}
@@ -112,7 +112,7 @@ export function Sidebar({ activeSessionId, onSelectSession, onNewSession }: Side
                 <button
                   onClick={(e) => handleDelete(e, s.session_id)}
                   className="opacity-0 group-hover:opacity-100 p-1 text-gray-500 hover:text-red-400 transition-opacity"
-                  title="Delete session"
+                  title="删除会话"
                 >
                   ×
                 </button>

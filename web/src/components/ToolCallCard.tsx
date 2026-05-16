@@ -1,3 +1,4 @@
+import { CheckCircle2, Loader2, TerminalSquare } from 'lucide-react';
 import type { ToolCall, ToolResult } from '@/types';
 
 interface ToolCallCardProps {
@@ -8,33 +9,42 @@ interface ToolCallCardProps {
 
 export function ToolCallCard({ toolCall, result, isStreaming }: ToolCallCardProps) {
   return (
-    <div className="bg-[#1e2a38] border border-[#2a2a2a] rounded-lg p-4 my-2">
-      <div className="flex items-center gap-2 mb-2">
-        <span className="text-xs font-mono px-2 py-1 bg-blue-500/20 text-blue-400 rounded">
-          {toolCall.name}
-        </span>
-        {isStreaming && (
-          <span className="text-xs text-gray-400 animate-pulse">Running...</span>
+    <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--canvas-soft)]">
+      <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3 py-2">
+        <div className="flex items-center gap-2">
+          <TerminalSquare size={15} className="text-[var(--primary)]" />
+          <span className="mono text-xs font-medium text-[var(--ink)]">{toolCall.name}</span>
+        </div>
+        {isStreaming ? (
+          <span className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)]">
+            <Loader2 size={13} className="animate-spin" />
+            运行中
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-xs text-[var(--success)]">
+            <CheckCircle2 size={13} />
+            完成
+          </span>
         )}
       </div>
-      
+
       {Object.keys(toolCall.arguments).length > 0 && (
-        <div className="mb-3">
-          <p className="text-xs text-gray-500 mb-1">Arguments:</p>
-          <pre className="text-xs bg-[#0f0f0f] p-2 rounded overflow-x-auto text-gray-300">
+        <div className="border-b border-[var(--hairline)] p-3">
+          <div className="label mb-2">参数</div>
+          <pre className="mono max-h-44 overflow-auto rounded-md bg-white p-3 text-xs leading-5 text-[var(--body)]">
             {JSON.stringify(toolCall.arguments, null, 2)}
           </pre>
         </div>
       )}
 
       {result && (
-        <div>
-          <p className="text-xs text-gray-500 mb-1">
-            {result.error ? 'Error:' : 'Result:'}
-          </p>
-          <pre className={`text-xs bg-[#0f0f0f] p-2 rounded overflow-x-auto ${
-            result.error ? 'text-red-400' : 'text-green-400'
-          }`}>
+        <div className="p-3">
+          <div className="label mb-2">{result.error ? '错误' : '结果'}</div>
+          <pre
+            className={`mono max-h-56 overflow-auto rounded-md bg-white p-3 text-xs leading-5 ${
+              result.error ? 'text-[var(--error)]' : 'text-[var(--body)]'
+            }`}
+          >
             {result.error || JSON.stringify(result.result, null, 2)}
           </pre>
         </div>
