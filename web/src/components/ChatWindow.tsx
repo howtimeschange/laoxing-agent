@@ -1,11 +1,22 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { CirclePlus, CornerDownLeft, Loader2, PauseCircle, Send, SlidersHorizontal } from 'lucide-react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CirclePlus,
+  CornerDownLeft,
+  FilePlus2,
+  ImagePlus,
+  Loader2,
+  Paperclip,
+  PauseCircle,
+  Send,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { listModels, type ModelInfo } from '@/api/client';
 import { useChat } from '@/hooks/useChat';
-import { formatRelativeTime, sessionTitle } from '@/lib/format';
+import { sessionTitle } from '@/lib/format';
 import type { Session } from '@/types';
 import { MessageBubble } from './MessageBubble';
-import { EmptyPanel, LiveRail } from './dashboard/StatusPrimitives';
+import { EmptyPanel } from './dashboard/StatusPrimitives';
 
 interface ChatWindowProps {
   sessionId: string;
@@ -18,8 +29,11 @@ export function ChatWindow({ sessionId, sessions = [], onNewSession }: ChatWindo
   const [selectedModel, setSelectedModel] = useState('default');
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelLoadError, setModelLoadError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<File[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
 
   const { messages, isStreaming, isLoadingHistory, error, sendMessage, stopGeneration, clearError } = useChat({
     sessionId,
@@ -67,10 +81,11 @@ export function ChatWindow({ sessionId, sessions = [], onNewSession }: ChatWindo
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!input.trim() || isStreaming) return;
+    if ((!input.trim() && attachments.length === 0) || isStreaming) return;
 
-    const text = input.trim();
+    const text = buildMessagePayload(input.trim(), attachments);
     setInput('');
+    setAttachments([]);
     await sendMessage(text, selectedModel);
     inputRef.current?.focus();
   };
@@ -82,9 +97,21 @@ export function ChatWindow({ sessionId, sessions = [], onNewSession }: ChatWindo
     }
   };
 
+  const handleFiles = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(event.target.files || []);
+    if (selected.length > 0) {
+      setAttachments((current) => [...current, ...selected].slice(0, 8));
+    }
+    event.target.value = '';
+  };
+
+  const removeAttachment = (index: number) => {
+    setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index));
+  };
+
   return (
-    <main className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden xl:grid-cols-[minmax(0,1fr)_330px]">
-      <section className="flex min-h-0 flex-col">
+    <main className="flex min-h-0 flex-1 overflow-hidden">
+      <section className="flex min-h-0 flex-1 flex-col">
         <header className="border-b border-[var(--hairline)] bg-[var(--canvas-soft)] px-4 py-4 md:px-7">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -94,20 +121,6 @@ export function ChatWindow({ sessionId, sessions = [], onNewSession }: ChatWindo
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <label className="relative">
-                <SlidersHorizontal size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
-                <select
-                  value={selectedModel}
-                  onChange={(event) => setSelectedModel(event.target.value)}
-                  className="input h-10 min-h-10 w-[260px] appearance-none pl-9 pr-8"
-                >
-                  {models.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.provider ? `${model.name} (${model.provider})` : model.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
               {onNewSession && (
                 <button type="button" onClick={onNewSession} className="btn btn-secondary">
                   <CirclePlus size={16} />
@@ -171,6 +184,27 @@ export function ChatWindow({ sessionId, sessions = [], onNewSession }: ChatWindo
 
         <form onSubmit={handleSubmit} className="border-t border-[var(--hairline)] bg-[var(--canvas-soft)] p-4 md:p-5">
           <div className="mx-auto max-w-5xl rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-3 soft-shadow">
+            {attachments.length > 0 && (
+              <div className="mb-3 flex flex-wrap gap-2 border-b border-[var(--hairline-soft)] pb-3">
+                {attachments.map((file, index) => (
+                  <span
+                    key={`${file.name}-${file.size}-${index}`}
+                    className="inline-flex max-w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--canvas-soft)] px-3 py-1.5 text-xs text-[var(--body)]"
+                  >
+                    <Paperclip size={13} />
+                    <span className="max-w-[220px] truncate">{file.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeAttachment(index)}
+                      className="text-[var(--muted)] hover:text-[var(--ink)]"
+                      aria-label={`移除 ${file.name}`}
+                    >
+                      <X size={13} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <textarea
               ref={inputRef}
               value={input}
@@ -182,11 +216,48 @@ export function ChatWindow({ sessionId, sessions = [], onNewSession }: ChatWindo
               className="min-h-[64px] w-full resize-none border-0 bg-transparent px-2 py-2 text-sm leading-6 text-[var(--ink)] placeholder:text-[var(--muted-soft)] focus:outline-none"
             />
             <div className="mt-2 flex items-center justify-between gap-3 border-t border-[var(--hairline-soft)] pt-3">
-              <div className="hidden items-center gap-2 text-xs text-[var(--muted)] sm:flex">
-                <CornerDownLeft size={14} />
-                Enter 发送，Shift Enter 换行
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <label className="relative flex items-center">
+                  <select
+                    value={selectedModel}
+                    onChange={(event) => setSelectedModel(event.target.value)}
+                    className="input h-9 min-h-9 w-[280px] appearance-none rounded-lg py-0 pl-3 pr-10 text-xs"
+                    aria-label="切换模型"
+                  >
+                    {models.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.provider ? `${model.name} (${model.provider})` : model.name}
+                      </option>
+                    ))}
+                  </select>
+                  <SlidersHorizontal size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
+                </label>
+                <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFiles} />
+                <input ref={imageInputRef} type="file" multiple accept="image/*" className="hidden" onChange={handleFiles} />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="icon-btn"
+                  title="添加附件"
+                  aria-label="添加附件"
+                >
+                  <FilePlus2 size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  className="icon-btn"
+                  title="添加图片"
+                  aria-label="添加图片"
+                >
+                  <ImagePlus size={16} />
+                </button>
+                <div className="hidden items-center gap-2 text-xs text-[var(--muted)] md:flex">
+                  <CornerDownLeft size={14} />
+                  Enter 发送，Shift Enter 换行
+                </div>
               </div>
-              <button type="submit" disabled={!input.trim() || isStreaming} className="btn btn-primary ml-auto">
+              <button type="submit" disabled={(!input.trim() && attachments.length === 0) || isStreaming} className="btn btn-primary ml-auto">
                 {isStreaming ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                 发送
               </button>
@@ -194,44 +265,22 @@ export function ChatWindow({ sessionId, sessions = [], onNewSession }: ChatWindo
           </div>
         </form>
       </section>
-
-      <aside className="hidden min-h-0 border-l border-[var(--hairline)] bg-[var(--canvas-soft)] p-5 xl:block">
-        <div className="surface p-4">
-          <div className="label">运行时间线</div>
-          <div className="mt-4">
-            <LiveRail
-              items={
-                isStreaming
-                  ? [
-                      { label: '思考中', tone: 'thinking' },
-                      { label: '读取中', tone: 'read' },
-                    ]
-                  : [
-                      { label: '就绪', tone: 'done' },
-                      { label: '工具', tone: 'grep' },
-                    ]
-              }
-            />
-          </div>
-          <div className="mt-5 rounded-lg bg-[var(--canvas-soft)] p-4 text-sm leading-6 text-[var(--body)]">
-            {isStreaming
-              ? '正在从 daemon 接收响应。工具调用会记录在助手消息里。'
-              : '输入框空闲，可以继续下达下一步指令。'}
-          </div>
-        </div>
-
-        <div className="surface mt-5 p-4">
-          <div className="label">会话历史</div>
-          <div className="mt-4 space-y-3">
-            {sessions.filter((session) => session.channel !== 'goal_agent').slice(0, 7).map((session) => (
-              <div key={session.session_id || session.id} className="rounded-lg border border-[var(--hairline)] bg-white p-3">
-                <div className="truncate text-sm font-semibold">{sessionTitle(session.title)}</div>
-                <div className="mt-1 text-xs text-[var(--muted)]">{formatRelativeTime(session.updated_at)}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </aside>
     </main>
   );
+}
+
+function buildMessagePayload(text: string, files: File[]) {
+  if (files.length === 0) return text;
+
+  const fileList = files
+    .map((file) => `- ${file.name} (${file.type || '未知类型'}, ${formatFileSize(file.size)})`)
+    .join('\n');
+  const prefix = text || '请查看我添加的附件。';
+  return `${prefix}\n\n[附件]\n${fileList}\n\n注：当前前端先把附件元信息加入消息上下文，文件二进制上传将在后端支持后启用。`;
+}
+
+function formatFileSize(size: number) {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }

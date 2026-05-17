@@ -160,6 +160,29 @@ textarea {
   color: var(--ink);
 }
 
+.icon-btn {
+  display: inline-flex;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--body);
+  transition:
+    border-color 140ms ease,
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.icon-btn:hover {
+  border-color: var(--primary);
+  background: #fff2ec;
+  color: var(--primary);
+}
+
 .input {
   width: 100%;
   min-height: 44px;

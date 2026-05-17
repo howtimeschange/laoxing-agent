@@ -198,7 +198,7 @@ function Layout() {
           ))}
         </nav>
 
-        <div className="mt-7">
+        <div className="mt-7 min-h-0">
           <div className="mb-3 flex items-center justify-between px-1">
             <span className="label">最近会话</span>
             <Search size={14} className="text-[var(--muted-soft)]" />
@@ -222,6 +222,11 @@ function Layout() {
                 </button>
               );
             })}
+            {snapshot.sessions.length === 0 && (
+              <div className="rounded-lg border border-dashed border-[var(--hairline-strong)] px-3 py-6 text-center text-sm text-[var(--muted)]">
+                暂无会话
+              </div>
+            )}
           </div>
         </div>
 

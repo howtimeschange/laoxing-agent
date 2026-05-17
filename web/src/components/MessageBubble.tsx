@@ -14,6 +14,8 @@ interface MessageBubbleProps {
 export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
   const isUser = message.role === 'user';
   const content = isUser ? message.content : visibleAssistantContent(message.content);
+  const hasTools = Boolean(message.tool_calls?.length || message.tool_results?.length);
+  const isEmptyAssistant = !isUser && !content.trim() && !isStreaming;
 
   return (
     <article className={`flex gap-3 ${isUser ? 'flex-row-reverse' : ''}`}>
@@ -38,6 +40,12 @@ export function MessageBubble({ message, isStreaming }: MessageBubbleProps) {
               <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
                 {content}
               </ReactMarkdown>
+            ) : isEmptyAssistant ? (
+              <p className="text-[var(--muted)]">
+                {hasTools
+                  ? '这一步只记录了工具调用，没有返回可展示文本。'
+                  : '本次响应没有返回可展示文本，可能是模型流式响应为空或被中断。'}
+              </p>
             ) : (
               isStreaming ? '思考中...' : ''
             )}
