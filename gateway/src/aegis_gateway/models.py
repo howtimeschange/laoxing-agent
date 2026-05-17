@@ -76,6 +76,14 @@ class ChatStreamEvent(BaseModel):
     error: str | None = None
 
 
+class MessageAppendRequest(BaseModel):
+    """Append a local/non-streamed message to a session."""
+    role: Literal["user", "assistant", "tool"]
+    content: str
+    message_id: str | None = None
+    tool_name: str | None = None
+
+
 # ─── Goal Models ──────────────────────────────────────────────────────────────
 
 
@@ -159,6 +167,7 @@ class ProviderInfo(BaseModel):
     api_key_env: str
     api_mode: str = "chat_completions"
     auth_type: str = "api_key"
+    context_length: int | None = None
 
 
 class ModelConfigPublic(BaseModel):
@@ -173,6 +182,9 @@ class ModelConfigPublic(BaseModel):
     max_tokens: int = 8192
     temperature: float = 0.7
     timeout: float = 120.0
+    context_length: int | None = None
+    reasoning: str | None = None
+    fallback_chain: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ConfigResponse(BaseModel):
@@ -186,6 +198,7 @@ class ModelsResponse(BaseModel):
     current: ModelConfigPublic | None = None
     providers: dict[str, ProviderInfo] = Field(default_factory=dict)
     models: list[ModelInfo]
+    aliases: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class ModelUpdateRequest(BaseModel):
@@ -200,6 +213,9 @@ class ModelUpdateRequest(BaseModel):
     max_tokens: int | None = None
     temperature: float | None = None
     timeout: float | None = None
+    context_length: int | None = None
+    reasoning: str | None = None
+    fallback_chain: list[dict[str, Any]] | None = None
 
 
 class ModelTestRequest(ModelUpdateRequest):
@@ -234,6 +250,8 @@ class ToolInfo(BaseModel):
     """Information about a tool/capability."""
     name: str
     description: str | None = None
+    parameters: dict[str, Any] | None = None
+    risk_level: str | None = None
 
 
 class SkillInfo(BaseModel):
@@ -248,6 +266,24 @@ class CapabilitiesResponse(BaseModel):
     tools: list[ToolInfo]
     skills: list[SkillInfo]
     streaming: bool = True
+
+
+class ToolCallRequest(BaseModel):
+    """Call one registered tool."""
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class TerminalRunRequest(BaseModel):
+    """Run a command through a terminal backend."""
+    command: str
+    backend: str | None = "local"
+    workdir: str | None = None
+    timeout: float | None = 300
+
+
+class CommandParseRequest(BaseModel):
+    """Parse a slash command."""
+    input: str
 
 
 # ─── Generic Response ─────────────────────────────────────────────────────────

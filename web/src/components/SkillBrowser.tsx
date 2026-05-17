@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { PackageCheck, Search, Wrench } from 'lucide-react';
 import { listSkills, loadSkill, type Skill } from '@/api/client';
+import { EmptyPanel, SectionHeader, StatusBadge } from './dashboard/StatusPrimitives';
 
 export function SkillBrowser() {
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -8,9 +10,15 @@ export function SkillBrowser() {
   const [loadingSkill, setLoadingSkill] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
-  useEffect(() => {
-    loadSkills();
-  }, []);
+  const filteredSkills = useMemo(() => {
+    const query = search.toLowerCase();
+    return skills.filter(
+      (skill) =>
+        skill.name.toLowerCase().includes(query) ||
+        (skill.description || '').toLowerCase().includes(query) ||
+        (skill.category || '').toLowerCase().includes(query),
+    );
+  }, [search, skills]);
 
   const loadSkills = async () => {
     setIsLoading(true);
@@ -19,91 +27,92 @@ export function SkillBrowser() {
       const data = await listSkills();
       setSkills(data.skills || []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load skills');
+      setError(err instanceof Error ? err.message : '加载技能失败');
     } finally {
       setIsLoading(false);
     }
   };
 
+  useEffect(() => {
+    loadSkills();
+  }, []);
+
   const handleLoadSkill = async (skillId: string) => {
     setLoadingSkill(skillId);
+    setError(null);
     try {
       await loadSkill(skillId);
-      // Refresh skills list
       await loadSkills();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load skill');
+      setError(err instanceof Error ? err.message : '加载技能失败');
     } finally {
       setLoadingSkill(null);
     }
   };
 
-  const filteredSkills = skills.filter((s) =>
-    s.name.toLowerCase().includes(search.toLowerCase()) ||
-    (s.description || '').toLowerCase().includes(search.toLowerCase())
-  );
-
   return (
-    <main className="flex-1 flex flex-col bg-[#0f0f0f] h-full overflow-hidden">
-      <header className="border-b border-[#2a2a2a] p-4 bg-[#1a1a1a]">
-        <h2 className="text-gray-300 font-medium text-lg">Skills</h2>
-        <p className="text-gray-500 text-sm mt-1">Browse and load available skills</p>
-      </header>
+    <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-7">
+      <SectionHeader
+        title="技能"
+        description="浏览已安装的技能定义，并加载到 daemon 运行时。技能库保持可检查，不藏在聊天黑盒里。"
+        action={
+          <button type="button" onClick={loadSkills} className="btn btn-secondary">
+            刷新
+          </button>
+        }
+      />
 
-      <div className="p-4">
-        <input
-          type="text"
-          placeholder="Search skills..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full max-w-md px-4 py-2 bg-[#1a1a1a] border border-[#2a2a2a] rounded-lg text-gray-300 placeholder-gray-500 focus:outline-none focus:border-blue-500"
-        />
+      <div className="surface mb-5 p-4">
+        <label className="relative block max-w-xl">
+          <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
+          <input
+            type="text"
+            placeholder="按名称、分类或描述搜索技能"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            className="input pl-9"
+          />
+        </label>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
-        {error && (
-          <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-4 py-3 text-red-400 text-sm mb-4">
-            {error}
-            <button onClick={() => setError(null)} className="ml-3 underline">Dismiss</button>
-          </div>
-        )}
+      {error && (
+        <div className="mb-5 rounded-lg border border-[#efbdca] bg-[#f8e3e8] px-4 py-3 text-sm text-[var(--error)]">
+          {error}
+          <button type="button" onClick={() => setError(null)} className="ml-3 font-medium underline">
+            关闭
+          </button>
+        </div>
+      )}
 
-        {isLoading ? (
-          <div className="text-center text-gray-500 py-8">Loading skills...</div>
-        ) : filteredSkills.length === 0 ? (
-          <div className="text-center text-gray-500 py-8">
-            <p>No skills found</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredSkills.map((skill) => (
-              <div
-                key={skill.id}
-                className="bg-[#1a1a1a] border border-[#2a2a2a] rounded-xl p-4 hover:border-[#3a3a3a] transition-colors"
-              >
-                <div className="flex items-start justify-between mb-2">
-                  <h3 className="text-gray-200 font-medium">{skill.name}</h3>
-                  {skill.category && (
-                    <span className="px-2 py-0.5 bg-blue-500/20 text-blue-400 rounded text-xs">
-                      {skill.category}
-                    </span>
-                  )}
+      {isLoading ? (
+        <EmptyPanel title="正在加载技能" description="从 daemon 读取技能注册表。" />
+      ) : filteredSkills.length === 0 ? (
+        <EmptyPanel title="没有找到技能" description="换个搜索词，或先往工作区安装更多技能。" />
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
+          {filteredSkills.map((skill) => (
+            <article key={skill.id} className="surface flex min-h-[220px] flex-col p-5">
+              <div className="mb-5 flex items-start justify-between gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--ink)] text-[var(--canvas)]">
+                  <Wrench size={18} />
                 </div>
-                <p className="text-gray-400 text-sm mb-4">
-                  {skill.description || 'No description'}
-                </p>
-                <button
-                  onClick={() => handleLoadSkill(skill.id)}
-                  disabled={loadingSkill === skill.id}
-                  className="w-full px-3 py-2 bg-blue-600/20 text-blue-400 rounded-lg text-sm hover:bg-blue-600/30 disabled:opacity-50 transition-colors"
-                >
-                  {loadingSkill === skill.id ? 'Loading...' : 'Load Skill'}
-                </button>
+                <StatusBadge status={skill.category || 'installed'} label={skill.category || 'installed'} />
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+              <h3 className="text-lg font-semibold leading-tight">{skill.name}</h3>
+              <p className="mt-3 flex-1 text-sm leading-6 text-[var(--body)]">{skill.description || '暂无描述。'}</p>
+              <button
+                type="button"
+                onClick={() => handleLoadSkill(skill.id)}
+                disabled={loadingSkill === skill.id}
+                className="btn btn-secondary mt-5 w-full"
+              >
+                <PackageCheck size={16} />
+                {loadingSkill === skill.id ? '加载中...' : '加载技能'}
+              </button>
+            </article>
+          ))}
+        </div>
+      )}
     </main>
   );
 }

@@ -88,6 +88,36 @@ class FakeRPCClient:
         )
         return {"session_id": session_id, "response": "hello from daemon"}
 
+    async def session_message_append(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        message_id: str | None = None,
+        tool_name: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(
+            (
+                "session_message_append",
+                {
+                    "session_id": session_id,
+                    "role": role,
+                    "content": content,
+                    "message_id": message_id,
+                    "tool_name": tool_name,
+                },
+            )
+        )
+        return {
+            "message": {
+                "id": message_id or "m-local",
+                "role": role,
+                "content": content,
+                "tool_name": tool_name,
+                "created_at": 3,
+            }
+        }
+
     async def session_stream(
         self,
         message: str,
@@ -115,6 +145,28 @@ class FakeRPCClient:
     async def goal_list(self, status: str | None = None) -> dict[str, Any]:
         self.calls.append(("goal_list", {"status": status}))
         return {"goals": []}
+
+    async def goal_create(
+        self,
+        goal_text: str,
+        title: str | None = None,
+        criteria: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(("goal_create", {"goal_text": goal_text, "title": title, "criteria": criteria or []}))
+        return {
+            "goal_id": "G-001",
+            "title": title or "Goal",
+            "status": "active",
+            "current_version": "v0001",
+        }
+
+    async def goal_start(self, goal_id: str, reason: str = "api_requested") -> dict[str, Any]:
+        self.calls.append(("goal_start", {"goal_id": goal_id, "reason": reason}))
+        return {"success": True, "goal_id": goal_id, "status": "started"}
+
+    async def goal_restart(self, goal_id: str) -> dict[str, Any]:
+        self.calls.append(("goal_restart", {"goal_id": goal_id}))
+        return {"success": True, "goal_id": goal_id, "status": "completed"}
 
     async def goal_check(self, goal_id: str) -> dict[str, Any]:
         self.calls.append(("goal_check", {"goal_id": goal_id}))
@@ -234,6 +286,67 @@ class FakeRPCClient:
             "provider": (payload or {}).get("provider", "minimax-cn"),
             "base_url": (payload or {}).get("base_url", "https://api.minimaxi.com/v1"),
         }
+
+    async def model_aliases_list(self) -> dict[str, Any]:
+        self.calls.append(("model_aliases_list", {}))
+        return {"aliases": {"gpt": {"provider": "openai", "model": "gpt-5.4-mini"}}}
+
+    async def model_switch(self, model: str, provider: str | None = None) -> dict[str, Any]:
+        self.calls.append(("model_switch", {"model": model, "provider": provider}))
+        return {
+            "ok": True,
+            "model": {
+                "default": model,
+                "model": model,
+                "provider": provider or "openai",
+                "base_url": "https://api.openai.com/v1",
+                "api_key_env": "OPENAI_API_KEY",
+                "api_key_set": False,
+                "api_mode": "codex_responses",
+                "max_tokens": 8192,
+                "temperature": 0.7,
+                "timeout": 120.0,
+            },
+        }
+
+    async def provider_test(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(("provider_test", payload))
+        return {"ok": True, "status": "ok", "model": payload.get("default", "gpt"), "provider": payload["provider"], "base_url": payload["base_url"]}
+
+    async def tools_list(self) -> dict[str, Any]:
+        self.calls.append(("tools_list", {}))
+        return {
+            "tools": [
+                {"name": "terminal", "description": "Execute commands", "risk_level": "yellow", "parameters": {}},
+                {"name": "read_file", "description": "Read files", "risk_level": "green", "parameters": {}},
+            ],
+            "toolsets": {"terminal": {"id": "terminal", "tools": ["terminal"], "available": True, "requirements": []}},
+        }
+
+    async def tool_call(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.calls.append(("tool_call", {"name": name, "arguments": arguments or {}}))
+        return {"ok": True, "tool": name}
+
+    async def terminal_backends(self) -> dict[str, Any]:
+        self.calls.append(("terminal_backends", {}))
+        return {
+            "backends": {
+                "local": {"id": "local", "name": "Local Shell", "available": True, "status": "ready", "description": "Local"}
+            },
+            "default_workdir": "/tmp",
+        }
+
+    async def terminal_run(self, command: str, backend: str = "local", workdir: str | None = None, timeout: float = 300) -> dict[str, Any]:
+        self.calls.append(("terminal_run", {"command": command, "backend": backend, "workdir": workdir, "timeout": timeout}))
+        return {"ok": True, "backend": backend, "status": "completed", "command": command, "workdir": workdir or "/tmp", "stdout": "ok", "stderr": "", "returncode": 0}
+
+    async def commands_list(self) -> dict[str, Any]:
+        self.calls.append(("commands_list", {}))
+        return {"commands": [{"name": "goal agent", "summary": "Run goal", "usage": "/goal agent <目标>", "target": "goal", "aliases": []}]}
+
+    async def command_parse(self, text: str) -> dict[str, Any]:
+        self.calls.append(("command_parse", {"input": text}))
+        return {"is_command": True, "command": "goal agent", "target": "goal", "args": {"goal_text": "写 README"}, "raw": text, "error": None}
 
     async def channels_list(self) -> dict[str, Any]:
         self.calls.append(("channels_list", {}))
@@ -454,6 +567,27 @@ class GatewayRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("event: done", response.text)
         self.assertEqual(self.client.calls[-1][0], "chat_stream")
 
+    async def test_session_local_message_route_persists_ui_command_messages(self) -> None:
+        payload = {"role": "assistant", "content": "已启动目标 Agent：**G-001**", "message_id": "m1"}
+
+        response = await asgi_request(self.app, "POST", "/api/sessions/s1/messages/local", payload)
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.json()["message"]["id"], "m1")
+        self.assertEqual(
+            self.client.calls[-1],
+            (
+                "session_message_append",
+                {
+                    "session_id": "s1",
+                    "role": "assistant",
+                    "content": "已启动目标 Agent：**G-001**",
+                    "message_id": "m1",
+                    "tool_name": None,
+                },
+            ),
+        )
+
     async def test_goals_and_skills_routes_are_mounted(self) -> None:
         goals = await asgi_request(self.app, "GET", "/api/goals/")
         skills = await asgi_request(self.app, "GET", "/api/skills/")
@@ -462,6 +596,26 @@ class GatewayRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(goals.json(), {"goals": []})
         self.assertEqual(skills.status, 200)
         self.assertEqual(skills.json()["skills"][0]["id"], "writer")
+
+    async def test_goal_agent_route_creates_and_starts_goal_without_restart_blocking(self) -> None:
+        payload = {
+            "title": "写一份计划",
+            "goal_text": "写一份 Aegis 目标执行计划",
+            "criteria": ["agent-complete: 目标 Agent 明确输出 GOAL_COMPLETED: true"],
+        }
+
+        response = await asgi_request(self.app, "POST", "/api/goals/agent", payload)
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.json()["ok"], True)
+        self.assertEqual(response.json()["goal_id"], "G-001")
+        self.assertEqual(
+            self.client.calls[-2:],
+            [
+                ("goal_create", payload),
+                ("goal_start", {"goal_id": "G-001", "reason": "goal_agent_command"}),
+            ],
+        )
 
     async def test_goal_check_and_eval_routes_forward_to_daemon(self) -> None:
         checked = await asgi_request(self.app, "POST", "/api/goals/G-001/check")
@@ -533,6 +687,28 @@ class GatewayRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["ok"], True)
         self.assertEqual(response.json()["model"], "moonshotai/kimi-k2.6")
         self.assertEqual(self.client.calls[-1], ("model_test", payload))
+
+    async def test_model_alias_switch_provider_tools_terminal_and_commands_routes(self) -> None:
+        aliases = await asgi_request(self.app, "GET", "/api/model/aliases")
+        switched = await asgi_request(self.app, "POST", "/api/model/switch", {"model": "gpt", "provider": "openai"})
+        provider = await asgi_request(self.app, "POST", "/api/provider/test", {"provider": "openai", "base_url": "https://api.openai.com/v1"})
+        tools = await asgi_request(self.app, "GET", "/api/tools")
+        tool_call = await asgi_request(self.app, "POST", "/api/tools/terminal/call", {"arguments": {"command": "printf ok"}})
+        backends = await asgi_request(self.app, "GET", "/api/terminal/backends")
+        run = await asgi_request(self.app, "POST", "/api/terminal/run", {"command": "printf ok", "backend": "local", "timeout": 3})
+        commands = await asgi_request(self.app, "GET", "/api/commands")
+        parsed = await asgi_request(self.app, "POST", "/api/commands/parse", {"input": "/goal agent 写 README"})
+
+        self.assertEqual(aliases.status, 200)
+        self.assertIn("gpt", aliases.json()["aliases"])
+        self.assertEqual(switched.json()["model"]["default"], "gpt")
+        self.assertEqual(provider.json()["provider"], "openai")
+        self.assertEqual(tools.json()["tools"][0]["name"], "terminal")
+        self.assertEqual(tool_call.json()["tool"], "terminal")
+        self.assertEqual(backends.json()["backends"]["local"]["status"], "ready")
+        self.assertEqual(run.json()["stdout"], "ok")
+        self.assertEqual(commands.json()["commands"][0]["name"], "goal agent")
+        self.assertEqual(parsed.json()["command"], "goal agent")
 
     async def test_channels_route_forwards_to_daemon(self) -> None:
         response = await asgi_request(self.app, "GET", "/api/channels")

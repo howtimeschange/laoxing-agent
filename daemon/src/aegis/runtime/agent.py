@@ -26,6 +26,8 @@ from typing import Any, AsyncGenerator
 import aiohttp
 
 from aegis.memory.db import Database, Message
+from aegis.prompt_builder import PromptBuilder
+from aegis.tools.registry import registry as tool_registry
 from aegis.workspace.bootstrap import DEFAULT_WORKSPACE_TEMPLATE
 
 log = logging.getLogger(__name__)
@@ -289,6 +291,11 @@ TOOL_SCHEMAS = [
 ]
 
 
+def openai_tool_schemas() -> list[dict[str, Any]]:
+    """Return tool schemas in OpenAI-compatible function-tool format."""
+    return tool_registry.get_openai_tools()
+
+
 # ─── Built-in Skills ─────────────────────────────────────────────────────────
 
 
@@ -524,10 +531,15 @@ class AegisAgent:
             "delegate_task": self._tool_delegate_task,
             "cronjob_create": self._tool_cronjob_create,
             "skill_list": self._tool_skill_list,
+            "skills_list": self._tool_skill_list,
             "skill_load": self._tool_skill_load,
+            "skill_view": self._tool_skill_view,
+            "skill_manage": self._tool_skill_manage,
             "send_message": self._tool_send_message,
             "todo_list": self._tool_todo_list,
+            "todo_read": self._tool_todo_list,
             "todo_write": self._tool_todo_write,
+            "session_search": self._tool_session_search,
         }
 
     async def chat(
@@ -589,6 +601,8 @@ class AegisAgent:
 
         # Model selection
         model = model_override or session.model or self.config.llm.default_model
+        if model in {"", "default", None}:
+            model = self.config.llm.default_model
 
         # Track accumulated response
         accumulated_response = ""
@@ -614,6 +628,16 @@ class AegisAgent:
 
             try:
                 async for chunk in self._call_llm_stream(model, llm_messages):
+                    if isinstance(chunk, dict):
+                        if chunk.get("type") == "content":
+                            content = str(chunk.get("content", ""))
+                            if content:
+                                response_text += content
+                                yield content
+                        elif chunk.get("type") == "tool_calls":
+                            tool_calls_buffer.extend(chunk.get("tool_calls") or [])
+                        continue
+
                     if chunk:
                         response_text += chunk
                         yield chunk
@@ -626,30 +650,74 @@ class AegisAgent:
                 # Check if response contains tool calls
                 # The LLM should format tool calls in a specific way
                 # Look for function call patterns
-                tool_calls = self._extract_tool_calls(response_text)
+                tool_calls = tool_calls_buffer or self._extract_tool_calls(response_text)
+                tool_calls_buffer = []
 
                 if not tool_calls:
                     # No tool calls, we're done
                     break
 
-                # Execute tool calls
-                for tool_call in tool_calls:
+                assistant_message: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": response_text or "",
+                    "tool_calls": [],
+                }
+                normalized_tool_calls: list[dict[str, Any]] = []
+                for index, tool_call in enumerate(tool_calls):
                     tool_name = tool_call.get("name")
                     tool_args = tool_call.get("arguments", {})
+                    if isinstance(tool_args, str):
+                        try:
+                            tool_args = json.loads(tool_args or "{}")
+                        except json.JSONDecodeError:
+                            tool_args = {}
+                    if not isinstance(tool_args, dict):
+                        tool_args = {}
+                    tool_call_id = tool_call.get("id") or f"call_{iteration}_{index}_{tool_name}"
+                    normalized = {
+                        "id": tool_call_id,
+                        "name": tool_name,
+                        "arguments": tool_args,
+                    }
+                    normalized_tool_calls.append(normalized)
+                    assistant_message["tool_calls"].append({
+                        "id": tool_call_id,
+                        "type": "function",
+                        "function": {
+                            "name": tool_name,
+                            "arguments": json.dumps(tool_args, ensure_ascii=False),
+                        },
+                    })
+                llm_messages.append(assistant_message)
 
-                    if tool_name not in self._tool_registry:
+                # Execute tool calls
+                for tool_call in normalized_tool_calls:
+                    tool_name = tool_call.get("name")
+                    tool_args = tool_call.get("arguments", {})
+                    tool_call_id = tool_call.get("id") or tool_name
+
+                    yield {
+                        "type": "tool_call",
+                        "name": tool_name,
+                        "arguments": tool_args,
+                        "tool_call_id": tool_call_id,
+                    }
+
+                    if tool_name not in tool_registry.get_all_tool_names() and tool_name not in self._tool_registry:
                         error_msg = f"Unknown tool: {tool_name}"
                         tool_result = f"Error: {error_msg}"
                         await self._add_tool_message(session_id, tool_name, tool_result)
                         llm_messages.append({
-                            "role": "assistant",
-                            "content": response_text,
-                        })
-                        llm_messages.append({
                             "role": "tool",
                             "content": tool_result,
-                            "tool_call_id": tool_name,
+                            "tool_call_id": tool_call_id,
                         })
+                        yield {
+                            "type": "tool_result",
+                            "tool": tool_name,
+                            "result": tool_result,
+                            "tool_call_id": tool_call_id,
+                        }
                         continue
 
                     # Execute tool
@@ -668,14 +736,16 @@ class AegisAgent:
 
                     # Add to LLM context
                     llm_messages.append({
-                        "role": "assistant",
-                        "content": response_text,
-                    })
-                    llm_messages.append({
                         "role": "tool",
                         "content": tool_result,
-                        "tool_call_id": tool_name,
+                        "tool_call_id": tool_call_id,
                     })
+                    yield {
+                        "type": "tool_result",
+                        "tool": tool_name,
+                        "result": tool_result,
+                        "tool_call_id": tool_call_id,
+                    }
 
             except asyncio.CancelledError:
                 log.info("chat_cancelled session_id=%s", session_id)
@@ -694,7 +764,7 @@ class AegisAgent:
         self,
         model: str,
         messages: list[dict],
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncGenerator[str | dict[str, Any], None]:
         """Call LLM API and yield streaming response chunks."""
         headers = {
             "Authorization": f"Bearer {self.config.llm.api_key}",
@@ -707,10 +777,12 @@ class AegisAgent:
             "stream": True,
             "temperature": self.config.llm.temperature,
             "max_tokens": self.config.llm.max_tokens,
-            "tools": TOOL_SCHEMAS,
+            "tools": openai_tool_schemas(),
         }
 
         timeout = aiohttp.ClientTimeout(total=self.config.llm.timeout)
+
+        tool_call_parts: dict[int, dict[str, Any]] = {}
 
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -744,11 +816,42 @@ class AegisAgent:
                             delta = choices[0].get("delta", {})
                             content = delta.get("content", "")
                             if content:
-                                yield content
+                                yield {"type": "content", "content": content}
+
+                            for raw_call in delta.get("tool_calls") or []:
+                                index = int(raw_call.get("index", len(tool_call_parts)))
+                                current = tool_call_parts.setdefault(
+                                    index,
+                                    {
+                                        "id": raw_call.get("id") or f"tool-{index}",
+                                        "name": "",
+                                        "arguments": "",
+                                    },
+                                )
+                                if raw_call.get("id"):
+                                    current["id"] = raw_call["id"]
+                                function = raw_call.get("function") or {}
+                                if function.get("name"):
+                                    current["name"] = function["name"]
+                                if "arguments" in function:
+                                    current["arguments"] += function.get("arguments") or ""
 
                             # Check for finish
                             finish_reason = choices[0].get("finish_reason", "")
                             if finish_reason:
+                                if tool_call_parts:
+                                    yield {
+                                        "type": "tool_calls",
+                                        "tool_calls": [
+                                            {
+                                                "id": part.get("id"),
+                                                "name": part.get("name"),
+                                                "arguments": part.get("arguments", "{}"),
+                                            }
+                                            for _, part in sorted(tool_call_parts.items())
+                                            if part.get("name")
+                                        ],
+                                    }
                                 break
 
         except aiohttp.ClientError as e:
@@ -792,6 +895,9 @@ class AegisAgent:
     async def _execute_tool(self, tool_name: str, args: dict) -> str:
         """Execute a tool and return its result."""
         tool_func = self._tool_registry.get(tool_name)
+        if not tool_func and tool_name in tool_registry.get_all_tool_names():
+            result = await tool_registry.dispatch(tool_name, args)
+            return json.dumps(result, ensure_ascii=False)
         if not tool_func:
             return f"Error: Unknown tool {tool_name}"
 
@@ -861,6 +967,18 @@ class AegisAgent:
 
     def _build_system_prompt(self, workspace_context: dict[str, str]) -> str:
         """Build the system prompt from workspace files and built-in skills."""
+        try:
+            return PromptBuilder(
+                workspace_path=self.config.workspace_path,
+                skills_path=self.config.skills_path,
+            ).build(
+                tool_definitions=openai_tool_schemas(),
+                model=self.config.llm.default_model,
+                extra_context=workspace_context,
+            )
+        except Exception as exc:
+            log.warning("prompt_builder_fallback error=%s", exc)
+
         parts = [
             "You are Aegis, a personal AI agent running on the user's machine.",
             "You have a persistent identity, long-term memory, and can use tools to act.",
@@ -1169,6 +1287,43 @@ class AegisAgent:
         except Exception as e:
             return f"[Error loading skill: {e}]"
 
+    async def _tool_skill_view(self, name: str | None = None, skill_id: str | None = None) -> str:
+        """View a skill using either Hermes-style name or Aegis skill id."""
+        return await self._tool_skill_load(skill_id or name or "")
+
+    async def _tool_skill_manage(
+        self,
+        action: str = "create",
+        skill_id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        content: str | None = None,
+        triggers: list[str] | None = None,
+    ) -> str:
+        """Create, patch, or delete a database-backed skill."""
+        try:
+            sid = skill_id or (name or "skill").lower().replace(" ", "-")
+            if action == "delete":
+                deleted = await self.db.skill_delete(sid)
+                return f"[Deleted skill: {sid}]" if deleted else f"[Skill not found: {sid}]"
+            existing = await self.db.skill_get(sid)
+            if not existing:
+                await self.db.skill_create(
+                    skill_id=sid,
+                    name=name or sid,
+                    description=description,
+                    triggers=triggers or [],
+                    source="agent_created",
+                )
+            if content is not None:
+                await self.db.skill_save_files(
+                    sid,
+                    [{"path": "SKILL.md", "content": content, "file_order": 0}],
+                )
+            return f"[Skill {action}: {sid}]"
+        except Exception as e:
+            return f"[Skill manage error: {e}]"
+
     async def _tool_send_message(self, target: str, message: str) -> str:
         """Send a message to a target."""
         # Placeholder - actual implementation would use messaging adapters
@@ -1197,6 +1352,28 @@ class AegisAgent:
         except Exception as e:
             return f"[Error writing todos: {e}]"
 
+    async def _tool_session_search(self, query: str, limit: int = 10) -> str:
+        """Search recent session messages."""
+        try:
+            sessions = await self.db.list_sessions(limit=50)
+            hits: list[str] = []
+            needle = query.lower()
+            for session in sessions:
+                messages = await self.db.get_messages(session.id, limit=100)
+                for message in messages:
+                    if needle in message.content.lower():
+                        hits.append(
+                            f"## {session.id} / {message.role}\n"
+                            f"{message.content[:700]}"
+                        )
+                        if len(hits) >= limit:
+                            return "\n\n".join(hits)
+            if hits:
+                return "\n\n".join(hits)
+            return f"[No session results for: {query}]"
+        except Exception as e:
+            return f"[Session search error: {e}]"
+
     # ─── Session Management ──────────────────────────────────────────────────
 
     def interrupt(self, session_id: str) -> None:
@@ -1215,6 +1392,6 @@ class AegisAgent:
         """Return agent state for debugging/UI."""
         return {
             "workspace_path": str(self.config.workspace_path),
-            "tools_count": len(self._tool_registry),
+            "tools_count": len(tool_registry.get_all_tool_names()),
             "interrupt_pending": list(self._interrupt_events.keys()),
         }

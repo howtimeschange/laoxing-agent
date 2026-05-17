@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 
 from ..models import (
     ChatMessageRequest,
+    MessageAppendRequest,
     SessionCreateRequest,
     SessionDetailResponse,
     SessionListResponse,
@@ -118,6 +119,31 @@ async def session_delete(
         result = await client.session_delete(session_id)
         return result
     except AegisRPCError as e:
+        raise HTTPException(status_code=500, detail=e.message)
+
+
+@router.post("/{session_id}/messages/local", response_model=dict)
+async def session_append_local_message(
+    request: Request,
+    session_id: str,
+    payload: MessageAppendRequest,
+):
+    """Persist a local UI command/status message into the session history."""
+    client = get_rpc_client(request)
+    try:
+        append = getattr(client, "session_message_append", None)
+        if not append:
+            raise HTTPException(status_code=501, detail="Daemon does not support local message append")
+        return await append(
+            session_id=session_id,
+            role=payload.role,
+            content=payload.content,
+            message_id=payload.message_id,
+            tool_name=payload.tool_name,
+        )
+    except AegisRPCError as e:
+        if e.code == -32601:
+            raise HTTPException(status_code=404, detail=f"Session not found: {session_id}")
         raise HTTPException(status_code=500, detail=e.message)
 
 

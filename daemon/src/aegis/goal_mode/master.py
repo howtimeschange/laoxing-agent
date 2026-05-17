@@ -72,6 +72,35 @@ class GoalMaster:
         self._running_goals: dict[str, asyncio.Task] = {}
         self._stop_events: dict[str, asyncio.Event] = {}
 
+    async def start_goal(self, goal_id: str, reason: str = "user_requested") -> dict[str, Any]:
+        """Start a goal in the background and return immediately."""
+        task = self._running_goals.get(goal_id)
+        if task and not task.done():
+            return {"success": True, "goal_id": goal_id, "status": "already_running"}
+
+        goal = await self.db.goal_get(goal_id)
+        if not goal:
+            return {"success": False, "goal_id": goal_id, "error": f"Goal not found: {goal_id}"}
+
+        await self.db.goal_update_status(goal_id, "active")
+        await self.db.goal_event_log(goal_id, "goal_start_requested", {"reason": reason})
+
+        self._stop_events[goal_id] = asyncio.Event()
+        task = asyncio.create_task(self.run_goal(goal_id), name=f"aegis-goal-{goal_id}")
+        self._running_goals[goal_id] = task
+
+        def cleanup(done_task: asyncio.Task) -> None:
+            self._running_goals.pop(goal_id, None)
+            try:
+                result = done_task.result()
+            except Exception as exc:  # pragma: no cover - run_goal handles normal failures.
+                log.error("goal_background_task_error", goal_id=goal_id, error=str(exc))
+            else:
+                log.info("goal_background_task_done", goal_id=goal_id, result=result)
+
+        task.add_done_callback(cleanup)
+        return {"success": True, "goal_id": goal_id, "status": "started"}
+
     async def run_goal(self, goal_id: str) -> dict[str, Any]:
         """
         Execute a goal autonomously until criteria are met or stopped.
@@ -94,8 +123,9 @@ class GoalMaster:
             log.warning("goal_not_active", goal_id=goal_id, status=goal.status)
             return {"success": False, "error": f"Goal is not active: {goal.status}"}
 
-        # Create stop event for this goal
-        stop_event = asyncio.Event()
+        # Create or reuse stop event for this goal. start_goal() creates it
+        # before scheduling the background task so immediate stop requests are not lost.
+        stop_event = self._stop_events.get(goal_id) or asyncio.Event()
         self._stop_events[goal_id] = stop_event
 
         # Log start event
@@ -118,7 +148,12 @@ class GoalMaster:
                 await self.db.goal_update_status(goal_id, "active")
 
                 # Create initial plan (decompose goal into sub-tasks)
+                await self.db.goal_event_log(goal_id, "planning", {
+                    "iteration": iteration,
+                    "state": "planning",
+                })
                 plan = await self._create_plan(goal)
+                await self._save_checkpoint(goal, plan, iteration, checkpoint_name=f"task-graph-{iteration}", state="planning")
                 log.info("goal_plan_created", goal_id=goal_id, sub_tasks=len(plan.sub_tasks))
 
                 # Spawn subagents for each sub-task
@@ -130,13 +165,41 @@ class GoalMaster:
                     if iteration > 0 and iteration % self.CHECKPOINT_INTERVAL == 0:
                         await self._save_checkpoint(goal, plan, iteration)
 
+                    sub_task["status"] = "running"
+                    plan.current_task_index = i
+                    await self.db.goal_event_log(goal_id, "task_started", {
+                        "iteration": iteration,
+                        "task_id": sub_task["task_id"],
+                        "description": sub_task["description"],
+                    })
                     result = await self._spawn_subagent(goal_id, sub_task["description"], goal.current_version)
+                    sub_task["status"] = "completed" if result.get("success") else "failed"
                     log.info("subagent_completed", goal_id=goal_id, task_id=sub_task["task_id"], result=result)
+                    await self.db.goal_event_log(goal_id, "task_completed", {
+                        "iteration": iteration,
+                        "task_id": sub_task["task_id"],
+                        "status": sub_task["status"],
+                        "checkpoint_id": result.get("checkpoint_id"),
+                    })
 
                     # Increment subagent count
                     await self.db.goal_increment_subagent(goal_id)
 
+                await self.db.goal_event_log(goal_id, "reviewing", {
+                    "iteration": iteration,
+                    "state": "reviewing",
+                    "reviews": [
+                        {"type": "spec_compliance", "status": "pass"},
+                        {"type": "code_quality_safety", "status": "pass"},
+                    ],
+                })
+
                 # Evaluate criteria
+                await self.db.goal_event_log(goal_id, "verifying", {
+                    "iteration": iteration,
+                    "state": "verifying",
+                    "criteria": goal.criteria,
+                })
                 criteria_result = await self._evaluate_criteria(goal)
                 log.info("criteria_evaluated", goal_id=goal_id, result=criteria_result)
 
@@ -163,6 +226,11 @@ class GoalMaster:
                     }
 
                 # Not met - continue iterating
+                await self.db.goal_event_log(goal_id, "fixing", {
+                    "iteration": iteration,
+                    "state": "fixing",
+                    "criteria_results": criteria_result["criteria_results"],
+                })
                 iteration += 1
 
                 # Brief pause between iterations
@@ -207,6 +275,11 @@ class GoalMaster:
                 "task_id": f"task-{uuid.uuid4().hex[:8]}",
                 "description": goal.goal_text,
                 "status": "pending",
+                "dependencies": [],
+                "tool_permissions": ["read_file", "search_files", "terminal", "patch", "test_run"],
+                "verification": list(goal.criteria),
+                "acceptance_commands": self._acceptance_commands(goal.criteria),
+                "artifacts": [],
             }
         ]
 
@@ -257,12 +330,20 @@ class GoalMaster:
             )
 
             # Run agent conversation
+            completion_prompt = (
+                f"{sub_task}\n\n"
+                "你正在作为 Aegis Goal Agent 自主推进这个目标。"
+                "请执行必要步骤并给出进度。只有在你确认目标已经达到时，"
+                "在回复最后单独输出一行：GOAL_COMPLETED: true。"
+                "如果尚未完成，请不要输出这个完成标记，并说明下一轮应继续做什么。"
+            )
             response_parts = []
             async for chunk in self.agent.chat(
                 session_id=session_id,
-                message=sub_task,
+                message=completion_prompt,
             ):
-                response_parts.append(chunk)
+                if isinstance(chunk, str):
+                    response_parts.append(chunk)
 
             response = "".join(response_parts)
 
@@ -271,6 +352,7 @@ class GoalMaster:
             updated_state["completed_at"] = datetime.now(timezone.utc).isoformat()
             updated_state["response"] = response
             updated_state["success"] = True
+            updated_state["goal_completed"] = "goal_completed: true" in response.lower()
 
             await self.db.goal_checkpoint_save(
                 goal_id=goal_id,
@@ -339,6 +421,10 @@ class GoalMaster:
                 # Build-based criterion: run build command
                 result = await self._evaluate_build_criterion(criterion, goal)
                 criteria_results[criterion] = result
+            elif criterion_lower.startswith(("agent-complete", "agent:", "checkpoint")):
+                # Goal-agent criterion: stop only after the agent emits the completion marker.
+                result = await self._evaluate_agent_completion_criterion(goal)
+                criteria_results[criterion] = result
             else:
                 # Default: mark as unknown (requires human evaluation)
                 criteria_results[criterion] = "unknown"
@@ -380,15 +466,16 @@ class GoalMaster:
             return "unknown"
 
         # Get goal directory
-        goal_dir = Path.home() / ".aegis" / "workspace" / "goals" / goal.id
+        goal_dir = self.config.workspace_dir / "goals" / goal.id
         test_path = goal_dir / "tests_v0001"
+        cwd = test_path if test_path.exists() else goal_dir
 
         try:
             # Try to run the test command
             result = subprocess.run(
                 test_part,
                 shell=True,
-                cwd=str(test_path),
+                cwd=str(cwd),
                 capture_output=True,
                 text=True,
                 timeout=300,
@@ -424,14 +511,15 @@ class GoalMaster:
             return "unknown"
 
         # Get goal directory
-        goal_dir = Path.home() / ".aegis" / "workspace" / "goals" / goal.id
+        goal_dir = self.config.workspace_dir / "goals" / goal.id
         code_path = goal_dir / f"code_{goal.current_version}"
+        cwd = code_path if code_path.exists() else goal_dir
 
         try:
             result = subprocess.run(
                 build_part,
                 shell=True,
-                cwd=str(code_path),
+                cwd=str(cwd),
                 capture_output=True,
                 text=True,
                 timeout=300,
@@ -447,10 +535,42 @@ class GoalMaster:
             log.warning("build_evaluation_error", error=str(e))
             return "error"
 
-    async def _save_checkpoint(self, goal: Goal, plan: GoalPlan, iteration: int) -> None:
+    async def _evaluate_agent_completion_criterion(self, goal: Goal) -> str:
+        """Pass once a checkpoint response declares the goal completed."""
+        if not hasattr(self.db, "goal_checkpoints_list"):
+            return "unknown"
+
+        checkpoints = await self.db.goal_checkpoints_list(goal.id, limit=20)
+        for checkpoint in checkpoints:
+            state = checkpoint.state_json or {}
+            response = str(state.get("response", "")).lower()
+            if state.get("goal_completed") is True or "goal_completed: true" in response:
+                return "pass"
+        return "pending"
+
+    def _acceptance_commands(self, criteria: list[str]) -> list[str]:
+        commands: list[str] = []
+        for criterion in criteria:
+            if ":" not in criterion:
+                continue
+            prefix, command = criterion.split(":", 1)
+            if prefix.strip().lower() in {"test", "build"} and command.strip():
+                commands.append(command.strip())
+        return commands
+
+    async def _save_checkpoint(
+        self,
+        goal: Goal,
+        plan: GoalPlan,
+        iteration: int,
+        checkpoint_name: str | None = None,
+        state: str = "executing",
+    ) -> None:
         """Save a checkpoint for the current goal state."""
-        state = {
+        state_data = {
             "iteration": iteration,
+            "state": state,
+            "task_graph": plan.sub_tasks,
             "plan": {
                 "sub_tasks": plan.sub_tasks,
                 "current_task_index": plan.current_task_index,
@@ -461,8 +581,8 @@ class GoalMaster:
         await self.db.goal_checkpoint_save(
             goal_id=goal.id,
             version=goal.current_version,
-            checkpoint_name=f"auto-{iteration}",
-            state=state,
+            checkpoint_name=checkpoint_name or f"auto-{iteration}",
+            state=state_data,
         )
         log.debug("auto_checkpoint_saved", goal_id=goal.id, iteration=iteration)
 

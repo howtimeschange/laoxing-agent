@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { healthCheck, type HealthResponse } from '@/api/client';
 
-export function HealthStatus() {
+interface HealthStatusProps {
+  compact?: boolean;
+}
+
+export function HealthStatus({ compact = false }: HealthStatusProps) {
   const [health, setHealth] = useState<HealthResponse>({ status: 'offline' });
 
   useEffect(() => {
@@ -10,29 +14,33 @@ export function HealthStatus() {
       setHealth(result);
     };
     check();
-    const interval = setInterval(check, 30000);
-    return () => clearInterval(interval);
+    const interval = window.setInterval(check, 30_000);
+    return () => window.clearInterval(interval);
   }, []);
 
-  const statusColors = {
-    ok: 'bg-green-500',
-    degraded: 'bg-yellow-500',
-    offline: 'bg-red-500',
-  };
+  const dotClass =
+    health.status === 'ok'
+      ? 'bg-[var(--success)]'
+      : health.status === 'degraded'
+        ? 'bg-[#c08532]'
+        : 'bg-[var(--error)]';
 
-  const statusText = {
-    ok: 'Online',
-    degraded: 'Degraded',
-    offline: 'Offline',
-  };
+  const label = health.status === 'ok' ? '在线' : health.status === 'degraded' ? '降级' : '离线';
+
+  if (compact) {
+    return (
+      <span className="inline-flex items-center gap-2 text-xs text-[var(--body)]">
+        <span className={`status-dot ${dotClass}`} />
+        {label}
+      </span>
+    );
+  }
 
   return (
-    <div className="flex items-center gap-2 text-xs">
-      <span className={`w-2 h-2 rounded-full ${statusColors[health.status]}`} />
-      <span className="text-gray-400">{statusText[health.status]}</span>
-      {health.daemon_version && (
-        <span className="text-gray-500">v{health.daemon_version}</span>
-      )}
+    <div className="inline-flex items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-xs text-[var(--body)]">
+      <span className={`status-dot ${dotClass}`} />
+      <span>{label}</span>
+      {health.daemon_version && <span className="text-[var(--muted-soft)]">v{health.daemon_version}</span>}
     </div>
   );
 }

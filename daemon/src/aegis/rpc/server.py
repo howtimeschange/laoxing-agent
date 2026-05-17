@@ -26,7 +26,9 @@ from aegis.memory.db import Database
 from aegis.runtime.agent import AegisAgent
 from aegis.safety.policy import SafetyPolicy, SafetyLevel
 from aegis.goal_mode.master import GoalMaster
-from aegis.model_registry import curated_models, provider_defaults, provider_dict
+from aegis.model_registry import curated_models, model_aliases, provider_defaults, provider_dict
+from aegis.terminal.backends import TerminalManager
+from aegis.tools.registry import registry as tool_registry
 
 log = structlog.get_logger()
 
@@ -249,7 +251,25 @@ class AegisRPCServer:
             "current": self.config.model.to_public_dict(),
             "providers": provider_dict(),
             "models": models,
+            "aliases": model_aliases(),
         }
+
+    async def _rpc_model_aliases_list(self, params: dict) -> dict:
+        return {"aliases": model_aliases()}
+
+    async def _rpc_model_switch(self, params: dict) -> dict:
+        model = params.get("model") or params.get("default")
+        if not model:
+            raise JSONRPCError(INVALID_PARAMS, "Missing model")
+        payload = {"default": model}
+        if params.get("provider"):
+            payload["provider"] = params["provider"]
+        return await self._rpc_model_update(payload)
+
+    async def _rpc_provider_test(self, params: dict) -> dict:
+        if "provider" not in params:
+            raise JSONRPCError(INVALID_PARAMS, "Missing provider")
+        return await self._rpc_model_test(params)
 
     async def _rpc_model_update(self, params: dict) -> dict:
         from aegis.config import ModelConfig
@@ -268,6 +288,9 @@ class AegisRPCServer:
             "max_tokens": params.get("max_tokens", current.get("max_tokens", 8192)),
             "temperature": params.get("temperature", current.get("temperature", 0.7)),
             "timeout": params.get("timeout", current.get("timeout", 120.0)),
+            "context_length": params.get("context_length", current.get("context_length", defaults.context_length)),
+            "reasoning": params.get("reasoning", current.get("reasoning", "medium")),
+            "fallback_chain": params.get("fallback_chain", current.get("fallback_chain", [])),
         }
         if "api_key" in params:
             merged["api_key"] = params.get("api_key") or ""
@@ -279,6 +302,62 @@ class AegisRPCServer:
             "ok": True,
             "model": self.config.model.to_public_dict(),
         }
+
+    async def _rpc_tools_list(self, params: dict) -> dict:
+        names = tool_registry.get_all_tool_names()
+        definitions = tool_registry.get_definitions(names)
+        by_name = {
+            definition["function"]["name"]: definition["function"]
+            for definition in definitions
+            if definition.get("function")
+        }
+        return {
+            "tools": [
+                {
+                    "name": name,
+                    "description": by_name.get(name, {}).get("description", ""),
+                    "parameters": by_name.get(name, {}).get("parameters", {}),
+                    "risk_level": tool_registry.risk_level(name),
+                }
+                for name in names
+            ],
+            "toolsets": tool_registry.get_toolsets(),
+        }
+
+    async def _rpc_tool_call(self, params: dict) -> dict:
+        name = params.get("name")
+        if not name:
+            raise JSONRPCError(INVALID_PARAMS, "Missing tool name")
+        args = params.get("arguments") or params.get("args") or {}
+        if not isinstance(args, dict):
+            raise JSONRPCError(INVALID_PARAMS, "Tool arguments must be an object")
+        return await tool_registry.dispatch(name, args)
+
+    async def _rpc_terminal_backends(self, params: dict) -> dict:
+        manager = TerminalManager(default_cwd=self.config.workspace_dir)
+        return {"backends": manager.list_backends(), "default_workdir": str(manager.default_cwd)}
+
+    async def _rpc_terminal_run(self, params: dict) -> dict:
+        command = params.get("command")
+        if not command:
+            raise JSONRPCError(INVALID_PARAMS, "Missing command")
+        manager = TerminalManager(default_cwd=self.config.workspace_dir)
+        return await manager.run(
+            params.get("backend") or "local",
+            command,
+            workdir=params.get("workdir"),
+            timeout=float(params.get("timeout") or 300),
+        )
+
+    async def _rpc_commands_list(self, params: dict) -> dict:
+        from aegis.commands.registry import command_registry
+
+        return {"commands": command_registry.list_commands()}
+
+    async def _rpc_command_parse(self, params: dict) -> dict:
+        from aegis.commands.registry import command_registry
+
+        return command_registry.parse(params.get("input") or params.get("text") or "")
 
     async def _rpc_model_test(self, params: dict) -> dict:
         from aegis.config import ModelConfig
@@ -502,7 +581,8 @@ class AegisRPCServer:
             message=message,
             model_override=model,
         ):
-            response_chunks.append(chunk)
+            if isinstance(chunk, str):
+                response_chunks.append(chunk)
         response_text = "".join(response_chunks)
 
         return {"response": response_text, "session_id": session_id}
@@ -532,14 +612,20 @@ class AegisRPCServer:
                 message=message,
                 model_override=model,
             ):
-                await self._send_notification(
-                    "chat_stream_event",
-                    {
-                        "type": "chunk",
-                        "content": chunk,
-                        "session_id": session_id,
-                    },
-                )
+                if isinstance(chunk, dict):
+                    event = {**chunk, "session_id": session_id}
+                    if "id" not in event and event.get("tool_call_id"):
+                        event["id"] = event["tool_call_id"]
+                    await self._send_notification("chat_stream_event", event)
+                else:
+                    await self._send_notification(
+                        "chat_stream_event",
+                        {
+                            "type": "chunk",
+                            "content": chunk,
+                            "session_id": session_id,
+                        },
+                    )
             await self._send_notification(
                 "chat_stream_event",
                 {"type": "done", "session_id": session_id},
@@ -730,6 +816,38 @@ class AegisRPCServer:
             ],
         }
 
+    async def _rpc_session_message_append(self, params: dict) -> dict:
+        """Append a non-streamed message to an existing session."""
+        session_id: str = params["session_id"]
+        role: str = params["role"]
+        content: str = params["content"]
+        tool_name: str | None = params.get("tool_name")
+        message_id: str = params.get("message_id") or str(uuid.uuid4())
+
+        if role not in {"user", "assistant", "tool"}:
+            raise JSONRPCError(INVALID_PARAMS, f"Invalid message role: {role}")
+
+        session = await self.db.get_session(session_id)
+        if not session:
+            raise JSONRPCError(METHOD_NOT_FOUND, f"Session not found: {session_id}")
+
+        message = await self.db.add_message(
+            message_id=message_id,
+            session_id=session_id,
+            role=role,
+            content=content,
+            tool_name=tool_name,
+        )
+        return {
+            "message": {
+                "id": message.id,
+                "role": message.role,
+                "content": message.content,
+                "tool_name": message.tool_name,
+                "created_at": message.created_at,
+            }
+        }
+
     async def _rpc_session_delete(self, params: dict) -> dict:
         session_id: str = params["session_id"]
         await self.db.delete_session(session_id)
@@ -890,6 +1008,18 @@ class AegisRPCServer:
 
         # Run the goal via GoalMaster
         result = await self.goal_master.run_goal(goal_id)
+        return result
+
+    async def _rpc_goal_start(self, params: dict) -> dict:
+        """Start a goal in the GoalMaster background loop."""
+        goal_id = params["goal_id"]
+        reason = params.get("reason", "api_requested")
+        if hasattr(self.goal_master, "start_goal"):
+            result = await self.goal_master.start_goal(goal_id, reason=reason)
+        else:
+            result = await self.goal_master.run_goal(goal_id)
+        if result.get("success") is False and "not found" in result.get("error", "").lower():
+            raise JSONRPCError(METHOD_NOT_FOUND, result["error"])
         return result
 
     async def _rpc_goal_check(self, params: dict) -> dict:

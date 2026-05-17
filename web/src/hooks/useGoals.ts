@@ -23,7 +23,7 @@ export function useGoals() {
       const data = await listGoals(status);
       setGoals(data.goals || []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch goals');
+      setError(err instanceof Error ? err.message : '获取目标失败');
     } finally {
       setIsLoading(false);
     }
@@ -36,7 +36,7 @@ export function useGoals() {
       const data = await getGoal(goalId);
       return data.goal as Goal;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch goal');
+      setError(err instanceof Error ? err.message : '获取目标详情失败');
       return null;
     } finally {
       setIsLoading(false);
@@ -52,7 +52,7 @@ export function useGoals() {
       setGoals((prev) => [newGoal, ...prev]);
       return newGoal;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create goal');
+      setError(err instanceof Error ? err.message : '创建目标失败');
       return null;
     } finally {
       setIsLoading(false);
@@ -70,7 +70,7 @@ export function useGoals() {
         )
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to stop goal');
+      setError(err instanceof Error ? err.message : '停止目标失败');
     } finally {
       setIsLoading(false);
     }
@@ -87,7 +87,7 @@ export function useGoals() {
         )
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to restart goal');
+      setError(err instanceof Error ? err.message : '重启目标失败');
     } finally {
       setIsLoading(false);
     }
@@ -101,7 +101,7 @@ export function useGoals() {
       await fetchGoals();
       return data;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to check goal');
+      setError(err instanceof Error ? err.message : '检查目标失败');
       return null;
     } finally {
       setIsLoading(false);
@@ -116,7 +116,7 @@ export function useGoals() {
       await fetchGoals();
       return data;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to evaluate goal');
+      setError(err instanceof Error ? err.message : '评估目标失败');
       return null;
     } finally {
       setIsLoading(false);

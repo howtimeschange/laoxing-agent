@@ -153,6 +153,12 @@ class AegisRPCClientTests(unittest.IsolatedAsyncioTestCase):
             await client.heartbeat_status()
             await client.goal_check("G-001")
             await client.goal_eval("G-001")
+            await client.model_aliases_list()
+            await client.model_switch("gpt", provider="openai")
+            await client.tools_list()
+            await client.terminal_backends()
+            await client.commands_list()
+            await client.command_parse("/goal agent 写 README")
             await client.close()
 
         self.assertEqual(
@@ -163,6 +169,12 @@ class AegisRPCClientTests(unittest.IsolatedAsyncioTestCase):
                 ("heartbeat_status", {}),
                 ("goal_check", {"goal_id": "G-001"}),
                 ("goal_eval", {"goal_id": "G-001"}),
+                ("model_aliases_list", {}),
+                ("model_switch", {"model": "gpt", "provider": "openai"}),
+                ("tools_list", {}),
+                ("terminal_backends", {}),
+                ("commands_list", {}),
+                ("command_parse", {"input": "/goal agent 写 README"}),
             ],
         )
 
